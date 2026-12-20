@@ -1,7 +1,735 @@
 <script setup>
-import HelloWorld from './components/HelloWorld.vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { categories, coverStyle, formatPrice, makeId, pickPalette, seedBooks } from './aurora.js'
+
+// Estado principal
+const books = ref(seedBooks.map((b) => ({ ...b })))
+const search = ref('')
+const activeCategory = ref('Todas')
+const sortBy = ref('featured')
+const theme = ref('light')
+
+// UI
+const showBookModal = ref(false)
+const showDeleteModal = ref(false)
+const showChat = ref(false)
+const showCookies = ref(true)
+const showScrollTop = ref(false)
+const editingId = ref(null)
+const pendingDelete = ref(null)
+const notice = ref({ show: false, message: '' })
+
+// Formulario
+const form = reactive({
+  title: '',
+  author: '',
+  category: 'Novela',
+  description: '',
+  price: '',
+  stock: '',
+})
+
+// Estadísticas del hero
+const stats = computed(() => {
+  const totalTitles = books.value.length
+  const totalStock = books.value.reduce((sum, b) => sum + Number(b.stock || 0), 0)
+  const categoriesCount = new Set(books.value.map((b) => b.category)).size
+  return [
+    { label: 'Títulos', value: totalTitles },
+    { label: 'Ejemplares', value: totalStock },
+    { label: 'Categorías', value: categoriesCount },
+  ]
+})
+
+// Catálogo filtrado y ordenado
+const filteredBooks = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  let list = books.value.filter((b) => {
+    const matchCategory = activeCategory.value === 'Todas' || b.category === activeCategory.value
+    const matchQuery =
+      !q ||
+      b.title.toLowerCase().includes(q) ||
+      b.author.toLowerCase().includes(q) ||
+      b.description.toLowerCase().includes(q)
+    return matchCategory && matchQuery
+  })
+
+  switch (sortBy.value) {
+    case 'price-asc':
+      list = [...list].sort((a, b) => a.price - b.price)
+      break
+    case 'price-desc':
+      list = [...list].sort((a, b) => b.price - a.price)
+      break
+    case 'title':
+      list = [...list].sort((a, b) => a.title.localeCompare(b.title, 'es'))
+      break
+    case 'stock':
+      list = [...list].sort((a, b) => b.stock - a.stock)
+      break
+    default:
+      // destacado: mantener orden actual
+      break
+  }
+  return list
+})
+
+const catalogCountLabel = computed(() => {
+  const n = filteredBooks.value.length
+  return n === 1 ? '1 libro' : `${n} libros`
+})
+
+const emptyCatalog = computed(() => filteredBooks.value.length === 0)
+
+const modalTitle = computed(() => (editingId.value ? 'Editar libro' : 'Agregar libro'))
+
+function scrollToCatalog() {
+  document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+function toggleTheme() {
+  theme.value = theme.value === 'light' ? 'dark' : 'light'
+  document.documentElement.dataset.theme = theme.value
+}
+
+function openCreateModal() {
+  editingId.value = null
+  resetForm()
+  showBookModal.value = true
+}
+
+function openEditModal(book) {
+  editingId.value = book.id
+  form.title = book.title
+  form.author = book.author
+  form.category = book.category
+  form.description = book.description
+  form.price = String(book.price)
+  form.stock = String(book.stock)
+  showBookModal.value = true
+}
+
+function closeBookModal() {
+  showBookModal.value = false
+}
+
+function resetForm() {
+  form.title = ''
+  form.author = ''
+  form.category = 'Novela'
+  form.description = ''
+  form.price = ''
+  form.stock = ''
+}
+
+function saveBook() {
+  const payload = {
+    title: form.title.trim(),
+    author: form.author.trim(),
+    category: form.category,
+    description: form.description.trim(),
+    price: Number(form.price),
+    stock: Number(form.stock),
+  }
+
+  if (!payload.title || !payload.author || !payload.description) return
+  if (Number.isNaN(payload.price) || Number.isNaN(payload.stock)) return
+
+  if (editingId.value) {
+    const idx = books.value.findIndex((b) => b.id === editingId.value)
+    if (idx !== -1) {
+      books.value[idx] = { ...books.value[idx], ...payload }
+      showToast('Libro actualizado correctamente.')
+    }
+  } else {
+    books.value.unshift({
+      id: makeId(),
+      ...payload,
+      palette: pickPalette(books.value.length),
+    })
+    showToast('Libro agregado al catálogo.')
+  }
+
+  showBookModal.value = false
+  resetForm()
+}
+
+function askDelete(book) {
+  pendingDelete.value = book
+  showDeleteModal.value = true
+}
+
+function closeDeleteModal() {
+  showDeleteModal.value = false
+  pendingDelete.value = null
+}
+
+function confirmDelete() {
+  if (!pendingDelete.value) return
+  books.value = books.value.filter((b) => b.id !== pendingDelete.value.id)
+  showToast('Libro eliminado.')
+  closeDeleteModal()
+}
+
+function showToast(message) {
+  notice.value = { show: true, message }
+  window.clearTimeout(showToast._t)
+  showToast._t = window.setTimeout(() => {
+    notice.value.show = false
+  }, 2600)
+}
+
+function handleScroll() {
+  showScrollTop.value = window.scrollY > 500
+}
+
+function scrollTop() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+function acceptCookies() {
+  showCookies.value = false
+}
+
+// Listeners globales
+onMounted(() => {
+  window.addEventListener('scroll', handleScroll, { passive: true })
+  handleScroll()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', handleScroll)
+})
+
+// Exponer helpers al template
+const priceLabel = (value) => formatPrice(value)
+const cover = (palette) => coverStyle(palette)
 </script>
 
 <template>
-  <HelloWorld />
+  <div class="app" :data-theme="theme">
+    <!-- Encabezado -->
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#" aria-label="Librería Aurora, inicio">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M12 4.5c-1.5-1.2-3.5-1.5-6-1.5v14c2.5 0 4.5.3 6 1.5m0-14c1.5-1.2 3.5-1.5 6-1.5v14c-2.5 0-4.5.3-6 1.5m0-14v14" />
+            </svg>
+          </span>
+          <span class="brand-name">Librería <em>Aurora</em></span>
+        </a>
+
+        <div class="header-search">
+          <label class="search-field" for="search-input">
+            <span class="search-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M20 20l-3.5-3.5" />
+              </svg>
+            </span>
+            <input
+              id="search-input"
+              v-model="search"
+              class="search-input"
+              type="search"
+              placeholder="Buscar por título, autor..."
+              autocomplete="off"
+            />
+          </label>
+        </div>
+
+        <div class="header-actions">
+          <button class="icon-btn" type="button" @click="toggleTheme" :aria-label="theme === 'light' ? 'Activar tema oscuro' : 'Activar tema claro'" :title="theme === 'light' ? 'Tema oscuro' : 'Tema claro'">
+            <svg v-if="theme === 'light'" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2.5v2.5M12 19v2.5M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2.5 12H5M19 12h2.5M4.2 19.8 6 18M18 6l1.8-1.8" />
+            </svg>
+          </button>
+          <button class="btn-primary" type="button" @click="openCreateModal">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span>Agregar libro</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero -->
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="container hero-inner">
+          <div class="hero-copy">
+            <p class="eyebrow">
+              <span class="eyebrow-line" aria-hidden="true"></span>
+              Tu librería de barrio, en cualquier lugar
+            </p>
+            <h1 id="hero-title" class="hero-title">
+              Historias que merecen
+              <span class="hero-title-accent">un lugar en tu estantería.</span>
+            </h1>
+            <p class="hero-lead">
+              Una selección cuidada de libros para leer despacio, regalar bonito y volver
+              a las páginas que dejan huella. Descubre tu próxima lectura favorita.
+            </p>
+            <div class="hero-actions">
+              <button class="btn-primary" type="button" @click="scrollToCatalog">
+                Explorar catálogo
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M5 12h14m-6-5 5 5-5 5" />
+                </svg>
+              </button>
+              <a class="btn-secondary" href="#sobre">
+                Conocer la librería
+              </a>
+            </div>
+
+            <div class="hero-stats" aria-label="Estadísticas de la librería">
+              <div v-for="stat in stats" :key="stat.label" class="stat">
+                <span class="stat-value">{{ stat.value }}</span>
+                <span class="stat-label">{{ stat.label }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-visual" aria-hidden="true">
+            <div class="hero-composition">
+              <div class="hero-card hero-card-back"></div>
+              <div class="hero-card hero-card-main">
+                <div class="hero-book-cover">
+                  <div class="hero-book-spine"></div>
+                  <div class="hero-book-content">
+                    <p class="hero-book-kicker">Edición selecta</p>
+                    <p class="hero-book-title">El placer<br />de leer</p>
+                    <p class="hero-book-author">Librería Aurora</p>
+                    <div class="hero-book-ornament">
+                      <span></span><span class="diamond"></span><span></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="hero-note">
+                <p class="hero-note-quote">“Un libro es un sueño que sostienes en las manos.”</p>
+                <p class="hero-note-author">— Neil Gaiman</p>
+              </div>
+              <div class="hero-badge">
+                <span class="hero-badge-number">+{{ books.length }}</span>
+                <span class="hero-badge-text">historias<br />esperándote</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="hero-scroll-hint" aria-hidden="true">
+          <span>Desliza</span>
+          <span class="scroll-line"></span>
+        </div>
+      </section>
+
+      <!-- Catálogo -->
+      <section class="catalog section" id="catalogo" aria-labelledby="catalog-title">
+        <div class="container">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">
+                <span class="eyebrow-line" aria-hidden="true"></span>
+                Nuestra colección
+              </p>
+              <h2 id="catalog-title" class="section-title">Encuentra tu próxima lectura</h2>
+              <p class="section-lead">Explora por categoría, busca por autor o título y arma una estantería a tu medida.</p>
+            </div>
+          </div>
+
+          <div class="catalog-toolbar">
+            <div class="filter-pills" role="group" aria-label="Filtrar por categoría">
+              <button
+                v-for="cat in categories"
+                :key="cat"
+                type="button"
+                class="pill"
+                :class="{ 'is-active': activeCategory === cat }"
+                :aria-pressed="activeCategory === cat"
+                @click="activeCategory = cat"
+              >
+                {{ cat }}
+              </button>
+            </div>
+
+            <div class="toolbar-right">
+              <label class="sort-label" for="sort-select">
+                <span>Ordenar por</span>
+                <select id="sort-select" v-model="sortBy" class="sort-select">
+                  <option value="featured">Destacados</option>
+                  <option value="title">Título (A-Z)</option>
+                  <option value="price-asc">Precio: menor a mayor</option>
+                  <option value="price-desc">Precio: mayor a menor</option>
+                  <option value="stock">Mayor disponibilidad</option>
+                </select>
+              </label>
+              <p class="catalog-count" aria-live="polite">
+                <span class="catalog-count-dot" aria-hidden="true"></span>
+                {{ catalogCountLabel }}
+              </p>
+            </div>
+          </div>
+
+          <!-- Grid de libros -->
+          <div v-if="!emptyCatalog" class="book-grid">
+            <article v-for="book in filteredBooks" :key="book.id" class="book-card">
+              <div class="book-cover" :style="cover(book.palette)">
+                <div class="book-cover-inner">
+                  <p class="book-cover-category">{{ book.category }}</p>
+                  <p class="book-cover-title">{{ book.title }}</p>
+                  <p class="book-cover-author">{{ book.author }}</p>
+                </div>
+                <div class="book-cover-decor" aria-hidden="true">
+                  <span></span><span></span><span></span>
+                </div>
+              </div>
+
+              <div class="book-body">
+                <div class="book-meta">
+                  <span class="book-category-tag">{{ book.category }}</span>
+                  <span class="book-stock" :class="{ 'is-low': book.stock > 0 && book.stock <= 5, 'is-out': book.stock === 0 }">
+                    <span class="stock-dot" aria-hidden="true"></span>
+                    <template v-if="book.stock === 0">Agotado</template>
+                    <template v-else>{{ book.stock }} en stock</template>
+                  </span>
+                </div>
+                <h3 class="book-title">{{ book.title }}</h3>
+                <p class="book-author">{{ book.author }}</p>
+                <p class="book-description">{{ book.description }}</p>
+
+                <div class="book-footer">
+                  <p class="book-price">
+                    <span class="price-label">Precio</span>
+                    <span class="price-value">{{ priceLabel(book.price) }}</span>
+                  </p>
+                  <div class="book-actions">
+                    <button class="icon-btn btn-edit" type="button" @click="openEditModal(book)" :aria-label="`Editar ${book.title}`" title="Editar">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M16.5 3.5 20.5 7.5 8 20H4v-4L16.5 3.5Z" />
+                      </svg>
+                    </button>
+                    <button class="icon-btn btn-delete" type="button" @click="askDelete(book)" :aria-label="`Eliminar ${book.title}`" title="Eliminar">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M6 7h12l-1 13H7L6 7Zm3-3h6l1 3H8l1-3Z" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Estado vacío -->
+          <div v-else class="empty-state">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.2">
+                <path d="M12 4.5c-1.5-1.2-3.5-1.5-6-1.5v14c2.5 0 4.5.3 6 1.5m0-14c1.5-1.2 3.5-1.5 6-1.5v14c-2.5 0-4.5.3-6 1.5m0-14v14" />
+              </svg>
+            </div>
+            <h3 class="empty-title">No encontramos libros aquí</h3>
+            <p class="empty-text">Prueba con otra categoría o ajusta tu búsqueda para descubrir más títulos.</p>
+            <button class="btn-secondary" type="button" @click="search = ''; activeCategory = 'Todas'">Limpiar filtros</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Franja sobre la librería -->
+      <section class="about section" id="sobre" aria-labelledby="about-title">
+        <div class="container about-inner">
+          <div class="about-copy">
+            <p class="eyebrow">
+              <span class="eyebrow-line" aria-hidden="true"></span>
+              Sobre Aurora
+            </p>
+            <h2 id="about-title" class="section-title">Una librería pensada para lectores curiosos</h2>
+            <p class="section-lead">
+              Creemos que cada libro encuentra a su lector en el momento justo. Por eso cuidamos
+              cada título de nuestro catálogo, desde novedades hasta clásicos que siempre vuelven.
+            </p>
+            <ul class="about-features">
+              <li class="about-feature">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 12 4 4 10-9"/></svg>
+                </span>
+                <span>Selección curada con cariño</span>
+              </li>
+              <li class="about-feature">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 12 4 4 10-9"/></svg>
+                </span>
+                <span>Recomendaciones para cada gusto</span>
+              </li>
+              <li class="about-feature">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 12 4 4 10-9"/></svg>
+                </span>
+                <span>Un rincón cálido para descubrir</span>
+              </li>
+            </ul>
+          </div>
+          <div class="about-panel" aria-hidden="true">
+            <div class="about-panel-inner">
+              <p class="about-panel-kicker">Nuestra promesa</p>
+              <p class="about-panel-quote">“Las librerías son puertas a mundos que aún no sabes que necesitas.”</p>
+              <div class="about-panel-sign">
+                <span class="sign-mark"></span>
+                <span class="sign-text">El equipo de Aurora</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Pie de página -->
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <div class="brand brand-footer">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M12 4.5c-1.5-1.2-3.5-1.5-6-1.5v14c2.5 0 4.5.3 6 1.5m0-14c1.5-1.2 3.5-1.5 6-1.5v14c-2.5 0-4.5.3-6 1.5m0-14v14" />
+              </svg>
+            </span>
+            <span class="brand-name">Librería <em>Aurora</em></span>
+          </div>
+          <p class="footer-tagline">Historias que acompañan, inspiran y se quedan contigo.</p>
+        </div>
+
+        <div class="footer-cols">
+          <div class="footer-col">
+            <p class="footer-heading">Librería</p>
+            <ul class="footer-links">
+              <li><a href="#catalogo">Catálogo</a></li>
+              <li><a href="#sobre">Sobre nosotros</a></li>
+              <li><a href="#" @click.prevent="openCreateModal">Agregar un libro</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <p class="footer-heading">Visítanos</p>
+            <ul class="footer-links footer-contact">
+              <li>Calle de los Lectores, 12</li>
+              <li>28001 Madrid</li>
+              <li><a href="mailto:hola@libreriaaurora.es">hola@libreriaaurora.es</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <p class="footer-heading">Horario</p>
+            <ul class="footer-links">
+              <li>Lun — Vie: 10:00 – 20:00</li>
+              <li>Sábados: 11:00 – 14:00</li>
+              <li class="footer-muted">Domingos: cerrado</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="container footer-bottom">
+        <p class="footer-copy">© 2026 Librería Aurora. Hecho con calma para quienes aman leer.</p>
+        <p class="footer-note">Precios en EUR · Envíos a toda España</p>
+      </div>
+    </footer>
+
+    <!-- Modal: agregar / editar libro -->
+    <div v-if="showBookModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="book-modal-title" @click.self="closeBookModal">
+      <div class="modal">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow eyebrow-sm">
+              <span class="eyebrow-line" aria-hidden="true"></span>
+              Catálogo
+            </p>
+            <h2 id="book-modal-title" class="modal-title">{{ modalTitle }}</h2>
+          </div>
+          <button class="icon-btn" type="button" @click="closeBookModal" aria-label="Cerrar modal">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <form class="book-form" @submit.prevent="saveBook">
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">Título *</span>
+              <input v-model="form.title" class="field-input" type="text" placeholder="Ej. La casa de los mangos" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Autor *</span>
+              <input v-model="form.author" class="field-input" type="text" placeholder="Nombre del autor" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Categoría</span>
+              <select v-model="form.category" class="field-input">
+                <option v-for="cat in categories.filter(c => c !== 'Todas')" :key="cat" :value="cat">{{ cat }}</option>
+              </select>
+            </label>
+            <div class="field-row">
+              <label class="field">
+                <span class="field-label">Precio (EUR) *</span>
+                <input v-model="form.price" class="field-input" type="number" min="0" step="0.01" placeholder="0.00" required />
+              </label>
+              <label class="field">
+                <span class="field-label">Stock *</span>
+                <input v-model="form.stock" class="field-input" type="number" min="0" step="1" placeholder="0" required />
+              </label>
+            </div>
+            <label class="field field-full">
+              <span class="field-label">Descripción *</span>
+              <textarea v-model="form.description" class="field-input field-textarea" rows="4" placeholder="Una breve descripción del libro..." required></textarea>
+            </label>
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" @click="closeBookModal">Cancelar</button>
+            <button type="submit" class="btn-primary">
+              <span>{{ editingId ? 'Guardar cambios' : 'Agregar al catálogo' }}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: confirmar eliminación -->
+    <div v-if="showDeleteModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title" @click.self="closeDeleteModal">
+      <div class="modal modal-sm">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow eyebrow-sm">
+              <span class="eyebrow-line" aria-hidden="true"></span>
+              Confirmar acción
+            </p>
+            <h2 id="delete-modal-title" class="modal-title">Eliminar libro</h2>
+          </div>
+          <button class="icon-btn" type="button" @click="closeDeleteModal" aria-label="Cerrar">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p class="confirm-text">
+            ¿Seguro que quieres eliminar
+            <strong class="confirm-book">“{{ pendingDelete?.title }}”</strong>?
+            Esta acción no se puede deshacer.
+          </p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" @click="closeDeleteModal">Cancelar</button>
+          <button type="button" class="btn-danger" @click="confirmDelete">Eliminar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Notificación -->
+    <Transition name="toast">
+      <div v-if="notice.show" class="toast" role="status" aria-live="polite">
+        <span class="toast-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="m5 12 4 4 10-9" />
+          </svg>
+        </span>
+        <p class="toast-message">{{ notice.message }}</p>
+      </div>
+    </Transition>
+
+    <!-- Botón volver arriba -->
+    <Transition name="fade">
+      <button v-if="showScrollTop" class="scroll-top" type="button" @click="scrollTop" aria-label="Volver arriba" title="Volver arriba">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M12 19V5m-6 6 6-6 6 6" />
+        </svg>
+      </button>
+    </Transition>
+
+    <!-- Chat del asistente (estructura preparada) -->
+    <div class="chat-wrap">
+      <Transition name="panel">
+        <aside v-if="showChat" class="chat-panel" aria-labelledby="chat-title">
+          <div class="chat-header">
+            <div class="chat-header-info">
+              <span class="chat-avatar" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M12 4.5c-1.5-1.2-3.5-1.5-6-1.5v14c2.5 0 4.5.3 6 1.5m0-14c1.5-1.2 3.5-1.5 6-1.5v14c-2.5 0-4.5.3-6 1.5m0-14v14" />
+                </svg>
+              </span>
+              <div>
+                <p id="chat-title" class="chat-title">Asistente Aurora</p>
+                <p class="chat-status"><span class="status-dot" aria-hidden="true"></span>En línea</p>
+              </div>
+            </div>
+            <button class="icon-btn chat-close" type="button" @click="showChat = false" aria-label="Cerrar chat">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="chat-messages" aria-label="Mensajes del chat">
+            <div class="chat-message is-bot">
+              <p class="chat-bubble">
+                Hola, soy el asistente de Librería Aurora. Puedo ayudarte a encontrar tu próxima lectura. ¿Qué te apetece leer hoy?
+              </p>
+              <span class="chat-time">Ahora</span>
+            </div>
+          </div>
+
+          <div class="chat-suggestions" aria-label="Sugerencias">
+            <button type="button" class="suggestion-chip">Recomiéndame una novela</button>
+            <button type="button" class="suggestion-chip">Algo para regalar</button>
+            <button type="button" class="suggestion-chip">Novedades</button>
+          </div>
+
+          <form class="chat-input-row" @submit.prevent>
+            <label class="sr-only" for="chat-input">Escribe un mensaje</label>
+            <input id="chat-input" class="chat-input" type="text" placeholder="Escribe tu mensaje..." autocomplete="off" />
+            <button class="chat-send" type="submit" aria-label="Enviar mensaje">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M22 2 11 13M22 2 15 22l-4-9-9-4 20-7Z" />
+              </svg>
+            </button>
+          </form>
+        </aside>
+      </Transition>
+
+      <button class="chat-fab" type="button" @click="showChat = !showChat" :aria-label="showChat ? 'Cerrar asistente' : 'Abrir asistente'" :aria-expanded="showChat">
+        <svg v-if="!showChat" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10Z" />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M6 6l12 12M18 6 6 18" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Aviso de cookies -->
+    <Transition name="cookie">
+      <div v-if="showCookies" class="cookie-banner" role="region" aria-label="Aviso de cookies">
+        <div class="cookie-inner">
+          <div class="cookie-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="12" cy="12" r="8.5" />
+              <circle cx="10" cy="10" r="1" fill="currentColor" stroke="none" />
+              <circle cx="14.5" cy="8.5" r=".75" fill="currentColor" stroke="none" />
+              <circle cx="13.5" cy="14" r="1" fill="currentColor" stroke="none" />
+              <circle cx="8.5" cy="14.5" r=".75" fill="currentColor" stroke="none" />
+            </svg>
+          </div>
+          <p class="cookie-text">
+            Usamos cookies para mejorar tu experiencia y recordar tus preferencias.
+            <a class="cookie-link" href="#" @click.prevent>Más información</a>
+          </p>
+          <div class="cookie-actions">
+            <button type="button" class="btn-secondary btn-sm" @click="showCookies = false">Rechazar</button>
+            <button type="button" class="btn-primary btn-sm" @click="acceptCookies">Aceptar</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </div>
 </template>
