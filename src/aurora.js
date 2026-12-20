@@ -96,8 +96,9 @@ export function pickPalette(index = 0) {
 }
 
 export function formatPrice(value) {
-  return new Intl.NumberFormat('es-ES', {
-    style: 'currency',
-    currency: 'EUR',
+  const amount = new Intl.NumberFormat('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
   }).format(Number(value) || 0)
+  return `${amount} Bs`
 }

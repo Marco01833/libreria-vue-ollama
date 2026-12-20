@@ -2,18 +2,22 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { categories, coverStyle, formatPrice, makeId, pickPalette, seedBooks } from './aurora.js'
 
-// Estado principal
+// Estado principal del catálogo
 const books = ref(seedBooks.map((b) => ({ ...b })))
 const search = ref('')
 const activeCategory = ref('Todas')
 const sortBy = ref('featured')
-const theme = ref('light')
+// Restaura el tema guardado al iniciar
+const savedTheme = window.localStorage.getItem('aurora-theme')
+const theme = ref(savedTheme === 'dark' ? 'dark' : 'light')
+document.documentElement.dataset.theme = theme.value
 
 // UI
 const showBookModal = ref(false)
 const showDeleteModal = ref(false)
 const showChat = ref(false)
-const showCookies = ref(true)
+// Oculta el aviso de cookies si ya fue aceptado o cerrado
+const showCookies = ref(!window.localStorage.getItem('aurora-cookies'))
 const showScrollTop = ref(false)
 const editingId = ref(null)
 const pendingDelete = ref(null)
@@ -41,7 +45,7 @@ const stats = computed(() => {
   ]
 })
 
-// Catálogo filtrado y ordenado
+// Filtra y ordena el catálogo por búsqueda, categoría y precio
 const filteredBooks = computed(() => {
   const q = search.value.trim().toLowerCase()
   let list = books.value.filter((b) => {
@@ -87,9 +91,11 @@ function scrollToCatalog() {
   document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+// Cambia y guarda el tema claro u oscuro
 function toggleTheme() {
   theme.value = theme.value === 'light' ? 'dark' : 'light'
   document.documentElement.dataset.theme = theme.value
+  window.localStorage.setItem('aurora-theme', theme.value)
 }
 
 function openCreateModal() {
@@ -123,6 +129,7 @@ function resetForm() {
 }
 
 function saveBook() {
+  // Actualiza o agrega un libro al catálogo en memoria
   const payload = {
     title: form.title.trim(),
     author: form.author.trim(),
@@ -188,6 +195,14 @@ function scrollTop() {
 }
 
 function acceptCookies() {
+  // Guarda que el usuario aceptó el aviso de cookies
+  window.localStorage.setItem('aurora-cookies', 'accepted')
+  showCookies.value = false
+}
+
+function rejectCookies() {
+  // Guarda que el usuario cerró el aviso de cookies
+  window.localStorage.setItem('aurora-cookies', 'rejected')
   showCookies.value = false
 }
 
@@ -531,7 +546,7 @@ const cover = (palette) => coverStyle(palette)
       </div>
       <div class="container footer-bottom">
         <p class="footer-copy">© 2026 Librería Aurora. Hecho con calma para quienes aman leer.</p>
-        <p class="footer-note">Precios en EUR · Envíos a toda España</p>
+        <p class="footer-note">Precios en Bs · Envíos a toda España</p>
       </div>
     </footer>
 
@@ -571,7 +586,7 @@ const cover = (palette) => coverStyle(palette)
             </label>
             <div class="field-row">
               <label class="field">
-                <span class="field-label">Precio (EUR) *</span>
+                <span class="field-label">Precio (Bs) *</span>
                 <input v-model="form.price" class="field-input" type="number" min="0" step="0.01" placeholder="0.00" required />
               </label>
               <label class="field">
@@ -725,7 +740,7 @@ const cover = (palette) => coverStyle(palette)
             <a class="cookie-link" href="#" @click.prevent>Más información</a>
           </p>
           <div class="cookie-actions">
-            <button type="button" class="btn-secondary btn-sm" @click="showCookies = false">Rechazar</button>
+            <button type="button" class="btn-secondary btn-sm" @click="rejectCookies">Rechazar</button>
             <button type="button" class="btn-primary btn-sm" @click="acceptCookies">Aceptar</button>
           </div>
         </div>
