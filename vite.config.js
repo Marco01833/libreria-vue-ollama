@@ -1,7 +1,16 @@
-import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
+import vue from '@vitejs/plugin-vue'
 
-// https://vite.dev/config/
+// Proxy de desarrollo: /ollama -> puente local (quita el prefijo /ollama)
 export default defineConfig({
   plugins: [vue()],
+  server: {
+    proxy: {
+      '/ollama': {
+        target: 'http://127.0.0.1:11435',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/ollama/, ''),
+      },
+    },
+  },
 })

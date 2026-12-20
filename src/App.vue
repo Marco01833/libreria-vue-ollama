@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { PAGE_SIZE, coverStyle, formatPrice, loadBooks, makeId, pickPalette, saveBooks } from './aurora.js'
+import { SYSTEM_PROMPT, fetchModels, sendChat } from './ollama.js'
 
 // Estado principal (cargado desde localStorage)
 const books = ref(loadBooks())
@@ -24,6 +25,21 @@ const editingId = ref(null)
 const pendingDelete = ref(null)
 const notice = ref({ show: false, message: '' })
 const formError = ref('')
+
+// Chat (Ollama local)
+const models = ref([])
+const selectedModel = ref('')
+const chatMessages = ref([
+  {
+    role: 'assistant',
+    content: 'Hola, soy el asistente de Librería Aurora. Puedo ayudarte a encontrar tu próxima lectura. ¿Qué te apetece leer hoy?',
+  },
+])
+const chatInput = ref('')
+const chatLoading = ref(false)
+const chatStatus = ref('Conecta con Ollama para empezar.')
+const modelsLoading = ref(false)
+const modelError = ref('')
 
 // Formulario
 const form = reactive({
@@ -288,6 +304,95 @@ function loadMore() {
   visibleCount.value += PAGE_SIZE
 }
 
+// Carga modelos instalados desde Ollama
+async function loadModels() {
+  modelsLoading.value = true
+  modelError.value = ''
+  try {
+    const list = await fetchModels()
+    models.value = list
+    if (!list.length) {
+      selectedModel.value = ''
+      modelError.value = 'No hay modelos instalados en Ollama. Instala uno para comenzar.'
+    } else if (!selectedModel.value || !list.includes(selectedModel.value)) {
+      selectedModel.value = list[0]
+    }
+    chatStatus.value = list.length ? 'Conectado a Ollama.' : 'Ollama conectado, pero sin modelos.'
+  } catch {
+    models.value = []
+    selectedModel.value = ''
+    modelError.value = 'Ollama no está disponible. Asegúrate de iniciar el servicio y el puente local.'
+    chatStatus.value = 'Sin conexión con Ollama.'
+  } finally {
+    modelsLoading.value = false
+  }
+}
+
+// Reinicia la conversación (conserva modelo seleccionado)
+function clearChat() {
+  chatMessages.value = [
+    {
+      role: 'assistant',
+      content: 'Hola, soy el asistente de Librería Aurora. Puedo ayudarte a encontrar tu próxima lectura. ¿Qué te apetece leer hoy?',
+    },
+  ]
+  chatInput.value = ''
+  modelError.value = ''
+  chatStatus.value = models.value.length ? 'Conversación reiniciada.' : chatStatus.value
+}
+
+// Envía un mensaje al modelo seleccionado
+async function sendMessage() {
+  const text = chatInput.value.trim()
+  if (!text || chatLoading.value) return
+
+  if (!selectedModel.value) {
+    modelError.value = 'Selecciona un modelo antes de enviar un mensaje.'
+    return
+  }
+
+  modelError.value = ''
+  chatMessages.value.push({ role: 'user', content: text })
+  chatInput.value = ''
+  chatLoading.value = true
+  chatStatus.value = 'Pensando...'
+
+  // Prepara el historial para la API (system + conversación)
+  const payloadMessages = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    ...chatMessages.value.map((m) => ({ role: m.role, content: m.content })),
+  ]
+
+  try {
+    const reply = await sendChat({ model: selectedModel.value, messages: payloadMessages })
+    chatMessages.value.push({ role: 'assistant', content: reply })
+    chatStatus.value = 'Conectado a Ollama.'
+  } catch (err) {
+    // Mensaje claro cuando el modelo no responde o falla la conexión
+    const detail = err?.message || 'No se pudo obtener respuesta.'
+    chatMessages.value.push({
+      role: 'assistant',
+      content: `No pude responder en este momento. ${detail}`,
+      error: true,
+    })
+    chatStatus.value = 'Hubo un problema al consultar el modelo.'
+    // Si falló por conexión, refresca el estado de modelos
+    if (!err?.status) {
+      modelError.value = 'Ollama no está disponible o el puente no responde.'
+    } else {
+      modelError.value = `El modelo seleccionado no respondió. ${detail}`
+    }
+  } finally {
+    chatLoading.value = false
+  }
+}
+
+// Usa una sugerencia como mensaje
+function useSuggestion(text) {
+  chatInput.value = text
+  sendMessage()
+}
+
 // Reinicia la paginación cuando cambian búsqueda/filtro/orden
 watch([search, activeCategory, sortBy], () => {
   visibleCount.value = PAGE_SIZE
@@ -308,6 +413,7 @@ watch(books, (value) => {
 onMounted(() => {
   window.addEventListener('scroll', handleScroll, { passive: true })
   handleScroll()
+  loadModels()
 })
 
 onBeforeUnmount(() => {
@@ -774,7 +880,7 @@ const cover = (palette) => coverStyle(palette)
       </button>
     </Transition>
 
-    <!-- Chat del asistente (estructura preparada) -->
+    <!-- Chat del asistente (Ollama) -->
     <div class="chat-wrap">
       <Transition name="panel">
         <aside v-if="showChat" class="chat-panel" aria-labelledby="chat-title">
@@ -787,7 +893,10 @@ const cover = (palette) => coverStyle(palette)
               </span>
               <div>
                 <p id="chat-title" class="chat-title">Asistente Aurora</p>
-                <p class="chat-status"><span class="status-dot" aria-hidden="true"></span>En línea</p>
+                <p class="chat-status">
+                  <span class="status-dot" :class="{ 'is-offline': !!modelError, 'is-loading': chatLoading || modelsLoading }" aria-hidden="true"></span>
+                  {{ chatLoading ? 'Escribiendo...' : chatStatus }}
+                </p>
               </div>
             </div>
             <button class="icon-btn chat-close" type="button" @click="showChat = false" aria-label="Cerrar chat">
@@ -797,25 +906,63 @@ const cover = (palette) => coverStyle(palette)
             </button>
           </div>
 
-          <div class="chat-messages" aria-label="Mensajes del chat">
-            <div class="chat-message is-bot">
-              <p class="chat-bubble">
-                Hola, soy el asistente de Librería Aurora. Puedo ayudarte a encontrar tu próxima lectura. ¿Qué te apetece leer hoy?
+          <div class="chat-toolbar">
+            <label class="chat-model-label" for="model-select">Modelo</label>
+            <div class="chat-model-row">
+              <select id="model-select" v-model="selectedModel" class="chat-model-select" :disabled="modelsLoading || models.length === 0">
+                <option v-if="models.length === 0" value="">Sin modelos</option>
+                <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
+              </select>
+              <button type="button" class="chat-tool-btn" @click="loadModels" :disabled="modelsLoading" title="Recargar modelos" aria-label="Recargar modelos">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M20 7v5h-5M4 17v-5h5" />
+                  <path d="M20 12a8 8 0 0 0-13.66-5.66L4 9m0 3a8 8 0 0 0 13.66 5.66L20 15" />
+                </svg>
+              </button>
+              <button type="button" class="chat-tool-btn" @click="clearChat" title="Limpiar conversación" aria-label="Limpiar conversación">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12" />
+                </svg>
+              </button>
+            </div>
+            <p v-if="modelError" class="chat-alert" role="status">{{ modelError }}</p>
+          </div>
+
+          <div class="chat-messages" aria-label="Mensajes del chat" aria-live="polite">
+            <div
+              v-for="(msg, i) in chatMessages"
+              :key="i"
+              class="chat-message"
+              :class="msg.role === 'user' ? 'is-user' : 'is-bot'"
+            >
+              <p class="chat-bubble" :class="{ 'is-error': msg.error }">{{ msg.content }}</p>
+            </div>
+
+            <div v-if="chatLoading" class="chat-message is-bot">
+              <p class="chat-bubble chat-typing">
+                <span></span><span></span><span></span>
               </p>
-              <span class="chat-time">Ahora</span>
             </div>
           </div>
 
           <div class="chat-suggestions" aria-label="Sugerencias">
-            <button type="button" class="suggestion-chip">Recomiéndame una novela</button>
-            <button type="button" class="suggestion-chip">Algo para regalar</button>
-            <button type="button" class="suggestion-chip">Novedades</button>
+            <button type="button" class="suggestion-chip" @click="useSuggestion('Recomiéndame una novela para este fin de semana')">Recomiéndame una novela</button>
+            <button type="button" class="suggestion-chip" @click="useSuggestion('Busco un libro para regalar a alguien especial')">Algo para regalar</button>
+            <button type="button" class="suggestion-chip" @click="useSuggestion('¿Qué novedades me recomiendas?')">Novedades</button>
           </div>
 
-          <form class="chat-input-row" @submit.prevent>
+          <form class="chat-input-row" @submit.prevent="sendMessage">
             <label class="sr-only" for="chat-input">Escribe un mensaje</label>
-            <input id="chat-input" class="chat-input" type="text" placeholder="Escribe tu mensaje..." autocomplete="off" />
-            <button class="chat-send" type="submit" aria-label="Enviar mensaje">
+            <input
+              id="chat-input"
+              v-model="chatInput"
+              class="chat-input"
+              type="text"
+              placeholder="Escribe tu mensaje..."
+              autocomplete="off"
+              :disabled="chatLoading"
+            />
+            <button class="chat-send" type="submit" aria-label="Enviar mensaje" :disabled="chatLoading || !chatInput.trim()">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                 <path d="M22 2 11 13M22 2 15 22l-4-9-9-4 20-7Z" />
               </svg>
