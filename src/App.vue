@@ -1,13 +1,15 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { categories, coverStyle, formatPrice, makeId, pickPalette, seedBooks } from './aurora.js'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { PAGE_SIZE, coverStyle, formatPrice, loadBooks, makeId, pickPalette, saveBooks } from './aurora.js'
 
-// Estado principal del catálogo
-const books = ref(seedBooks.map((b) => ({ ...b })))
+// Estado principal (cargado desde localStorage)
+const books = ref(loadBooks())
 const search = ref('')
 const activeCategory = ref('Todas')
 const sortBy = ref('featured')
-// Restaura el tema guardado al iniciar
+const visibleCount = ref(PAGE_SIZE)
+
+// Tema guardado
 const savedTheme = window.localStorage.getItem('aurora-theme')
 const theme = ref(savedTheme === 'dark' ? 'dark' : 'light')
 document.documentElement.dataset.theme = theme.value
@@ -16,45 +18,56 @@ document.documentElement.dataset.theme = theme.value
 const showBookModal = ref(false)
 const showDeleteModal = ref(false)
 const showChat = ref(false)
-// Oculta el aviso de cookies si ya fue aceptado o cerrado
 const showCookies = ref(!window.localStorage.getItem('aurora-cookies'))
 const showScrollTop = ref(false)
 const editingId = ref(null)
 const pendingDelete = ref(null)
 const notice = ref({ show: false, message: '' })
+const formError = ref('')
 
 // Formulario
 const form = reactive({
   title: '',
   author: '',
-  category: 'Novela',
+  category: '',
+  customCategory: '',
   description: '',
   price: '',
   stock: '',
 })
 
+// Categorías únicas derivadas del catálogo
+const categoryOptions = computed(() => {
+  const unique = new Map()
+  books.value.forEach((book) => {
+    const category = String(book.category || '').trim()
+    if (category) {
+      const key = category.toLocaleLowerCase('es')
+      if (!unique.has(key)) unique.set(key, category)
+    }
+  })
+  return Array.from(unique.values()).sort((a, b) => a.localeCompare(b, 'es'))
+})
+const filterCategories = computed(() => ['Todas', ...categoryOptions.value])
+
 // Estadísticas del hero
 const stats = computed(() => {
   const totalTitles = books.value.length
   const totalStock = books.value.reduce((sum, b) => sum + Number(b.stock || 0), 0)
-  const categoriesCount = new Set(books.value.map((b) => b.category)).size
   return [
     { label: 'Títulos', value: totalTitles },
     { label: 'Ejemplares', value: totalStock },
-    { label: 'Categorías', value: categoriesCount },
+    { label: 'Categorías', value: categoryOptions.value.length },
   ]
 })
 
-// Filtra y ordena el catálogo por búsqueda, categoría y precio
+// Filtra por título/autor/categoría y ordena
 const filteredBooks = computed(() => {
   const q = search.value.trim().toLowerCase()
   let list = books.value.filter((b) => {
     const matchCategory = activeCategory.value === 'Todas' || b.category === activeCategory.value
-    const matchQuery =
-      !q ||
-      b.title.toLowerCase().includes(q) ||
-      b.author.toLowerCase().includes(q) ||
-      b.description.toLowerCase().includes(q)
+    const haystack = `${b.title} ${b.author} ${b.category}`.toLowerCase()
+    const matchQuery = !q || haystack.includes(q)
     return matchCategory && matchQuery
   })
 
@@ -68,15 +81,25 @@ const filteredBooks = computed(() => {
     case 'title':
       list = [...list].sort((a, b) => a.title.localeCompare(b.title, 'es'))
       break
-    case 'stock':
-      list = [...list].sort((a, b) => b.stock - a.stock)
+    case 'author':
+      list = [...list].sort((a, b) => a.author.localeCompare(b.author, 'es'))
+      break
+    case 'date':
+      // Más recientes primero
+      list = [...list].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
       break
     default:
-      // destacado: mantener orden actual
+      // destacados: más recientes primero
+      list = [...list].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
       break
   }
   return list
 })
+
+// Paginación visible (cargar más)
+const visibleBooks = computed(() => filteredBooks.value.slice(0, visibleCount.value))
+const hasMore = computed(() => filteredBooks.value.length > visibleCount.value)
+const remainingCount = computed(() => Math.max(filteredBooks.value.length - visibleCount.value, 0))
 
 const catalogCountLabel = computed(() => {
   const n = filteredBooks.value.length
@@ -91,11 +114,22 @@ function scrollToCatalog() {
   document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
-// Cambia y guarda el tema claro u oscuro
+// Tema claro/oscuro
 function toggleTheme() {
   theme.value = theme.value === 'light' ? 'dark' : 'light'
   document.documentElement.dataset.theme = theme.value
   window.localStorage.setItem('aurora-theme', theme.value)
+}
+
+function resetForm() {
+  form.title = ''
+  form.author = ''
+  form.category = categoryOptions.value[0] || 'Novela'
+  form.customCategory = ''
+  form.description = ''
+  form.price = ''
+  form.stock = ''
+  formError.value = ''
 }
 
 function openCreateModal() {
@@ -109,38 +143,82 @@ function openEditModal(book) {
   form.title = book.title
   form.author = book.author
   form.category = book.category
+  form.customCategory = ''
   form.description = book.description
   form.price = String(book.price)
   form.stock = String(book.stock)
+  formError.value = ''
   showBookModal.value = true
 }
 
 function closeBookModal() {
   showBookModal.value = false
+  formError.value = ''
 }
 
-function resetForm() {
-  form.title = ''
-  form.author = ''
-  form.category = 'Novela'
-  form.description = ''
-  form.price = ''
-  form.stock = ''
+function validateForm() {
+  const title = form.title.trim()
+  const author = form.author.trim()
+  const priceText = String(form.price).trim()
+  const stockText = String(form.stock).trim()
+
+  if (!editingId.value && !title) return 'El título es obligatorio.'
+  if (!editingId.value && !author) return 'El autor es obligatorio.'
+
+  if (!editingId.value && !priceText) return 'El precio es obligatorio.'
+  if (priceText) {
+    const priceNum = Number(priceText)
+    if (!Number.isFinite(priceNum)) return 'El precio debe ser un número válido.'
+    if (priceNum < 0) return 'El precio no puede ser negativo.'
+  }
+
+  if (stockText) {
+    const stockNum = Number(stockText)
+    if (!Number.isFinite(stockNum)) return 'El stock debe ser un número válido.'
+    if (stockNum < 0) return 'El stock no puede ser negativo.'
+  }
+  return ''
 }
 
 function saveBook() {
-  // Actualiza o agrega un libro al catálogo en memoria
-  const payload = {
-    title: form.title.trim(),
-    author: form.author.trim(),
-    category: form.category,
-    description: form.description.trim(),
-    price: Number(form.price),
-    stock: Number(form.stock),
+  // Valida y conserva los valores anteriores al editar campos vacíos
+  const error = validateForm()
+  if (error) {
+    formError.value = error
+    return
   }
 
-  if (!payload.title || !payload.author || !payload.description) return
-  if (Number.isNaN(payload.price) || Number.isNaN(payload.stock)) return
+  let category = form.category === '__new__'
+    ? form.customCategory.trim()
+    : form.category.trim()
+
+  if (category) {
+    const canonical = categoryOptions.value.find(
+      (option) => option.toLocaleLowerCase('es') === category.toLocaleLowerCase('es'),
+    )
+    if (canonical) category = canonical
+  }
+
+  const existing = editingId.value
+    ? books.value.find((book) => book.id === editingId.value)
+    : null
+  const title = form.title.trim()
+  const author = form.author.trim()
+  const priceText = String(form.price).trim()
+  const stockText = String(form.stock).trim()
+
+  const payload = {
+    title: existing ? (title || existing.title) : title,
+    author: existing ? (author || existing.author) : author,
+    category: category || (existing?.category || 'Sin categoría'),
+    description: form.description.trim(),
+    price: existing
+      ? (priceText ? Number(priceText) : existing.price)
+      : Number(priceText),
+    stock: existing
+      ? (stockText ? Math.floor(Number(stockText)) : existing.stock)
+      : (stockText ? Math.floor(Number(stockText)) : 0),
+  }
 
   if (editingId.value) {
     const idx = books.value.findIndex((b) => b.id === editingId.value)
@@ -153,10 +231,12 @@ function saveBook() {
       id: makeId(),
       ...payload,
       palette: pickPalette(books.value.length),
+      createdAt: new Date().toISOString().slice(0, 10),
     })
     showToast('Libro agregado al catálogo.')
   }
 
+  // El catálogo y las categorías se actualizan por estado reactivo
   showBookModal.value = false
   resetForm()
 }
@@ -195,18 +275,36 @@ function scrollTop() {
 }
 
 function acceptCookies() {
-  // Guarda que el usuario aceptó el aviso de cookies
   window.localStorage.setItem('aurora-cookies', 'accepted')
   showCookies.value = false
 }
 
 function rejectCookies() {
-  // Guarda que el usuario cerró el aviso de cookies
   window.localStorage.setItem('aurora-cookies', 'rejected')
   showCookies.value = false
 }
 
-// Listeners globales
+function loadMore() {
+  visibleCount.value += PAGE_SIZE
+}
+
+// Reinicia la paginación cuando cambian búsqueda/filtro/orden
+watch([search, activeCategory, sortBy], () => {
+  visibleCount.value = PAGE_SIZE
+})
+
+// Si la categoría activa desaparece, vuelve a "Todas"
+watch(categoryOptions, (options) => {
+  if (activeCategory.value !== 'Todas' && !options.includes(activeCategory.value)) {
+    activeCategory.value = 'Todas'
+  }
+})
+
+// Persiste el catálogo en localStorage
+watch(books, (value) => {
+  saveBooks(value)
+}, { deep: true })
+
 onMounted(() => {
   window.addEventListener('scroll', handleScroll, { passive: true })
   handleScroll()
@@ -216,7 +314,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', handleScroll)
 })
 
-// Exponer helpers al template
+// Helpers para el template
 const priceLabel = (value) => formatPrice(value)
 const cover = (palette) => coverStyle(palette)
 </script>
@@ -248,7 +346,7 @@ const cover = (palette) => coverStyle(palette)
               v-model="search"
               class="search-input"
               type="search"
-              placeholder="Buscar por título, autor..."
+              placeholder="Buscar por título, autor o categoría..."
               autocomplete="off"
             />
           </label>
@@ -361,7 +459,7 @@ const cover = (palette) => coverStyle(palette)
           <div class="catalog-toolbar">
             <div class="filter-pills" role="group" aria-label="Filtrar por categoría">
               <button
-                v-for="cat in categories"
+                v-for="cat in filterCategories"
                 :key="cat"
                 type="button"
                 class="pill"
@@ -378,10 +476,11 @@ const cover = (palette) => coverStyle(palette)
                 <span>Ordenar por</span>
                 <select id="sort-select" v-model="sortBy" class="sort-select">
                   <option value="featured">Destacados</option>
-                  <option value="title">Título (A-Z)</option>
                   <option value="price-asc">Precio: menor a mayor</option>
                   <option value="price-desc">Precio: mayor a menor</option>
-                  <option value="stock">Mayor disponibilidad</option>
+                  <option value="title">Título (A-Z)</option>
+                  <option value="author">Autor (A-Z)</option>
+                  <option value="date">Fecha (recientes)</option>
                 </select>
               </label>
               <p class="catalog-count" aria-live="polite">
@@ -393,7 +492,7 @@ const cover = (palette) => coverStyle(palette)
 
           <!-- Grid de libros -->
           <div v-if="!emptyCatalog" class="book-grid">
-            <article v-for="book in filteredBooks" :key="book.id" class="book-card">
+            <article v-for="book in visibleBooks" :key="book.id" class="book-card">
               <div class="book-cover" :style="cover(book.palette)">
                 <div class="book-cover-inner">
                   <p class="book-cover-category">{{ book.category }}</p>
@@ -440,8 +539,15 @@ const cover = (palette) => coverStyle(palette)
             </article>
           </div>
 
+          <div v-if="hasMore" class="catalog-more">
+            <button type="button" class="btn-secondary" @click="loadMore">
+              Cargar más libros
+              <span class="more-count">({{ remainingCount }})</span>
+            </button>
+          </div>
+
           <!-- Estado vacío -->
-          <div v-else class="empty-state">
+          <div v-if="emptyCatalog" class="empty-state">
             <div class="empty-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.2">
                 <path d="M12 4.5c-1.5-1.2-3.5-1.5-6-1.5v14c2.5 0 4.5.3 6 1.5m0-14c1.5-1.2 3.5-1.5 6-1.5v14c-2.5 0-4.5.3-6 1.5m0-14v14" />
@@ -568,35 +674,41 @@ const cover = (palette) => coverStyle(palette)
           </button>
         </div>
 
-        <form class="book-form" @submit.prevent="saveBook">
+        <form class="book-form" @submit.prevent="saveBook" novalidate>
+          <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
           <div class="form-grid">
             <label class="field">
-              <span class="field-label">Título *</span>
-              <input v-model="form.title" class="field-input" type="text" placeholder="Ej. La casa de los mangos" required />
+              <span class="field-label">Título {{ editingId ? '' : '*' }}</span>
+              <input v-model="form.title" class="field-input" type="text" placeholder="Ej. La casa de los mangos" />
             </label>
             <label class="field">
-              <span class="field-label">Autor *</span>
-              <input v-model="form.author" class="field-input" type="text" placeholder="Nombre del autor" required />
+              <span class="field-label">Autor {{ editingId ? '' : '*' }}</span>
+              <input v-model="form.author" class="field-input" type="text" placeholder="Nombre del autor" />
             </label>
             <label class="field">
               <span class="field-label">Categoría</span>
-              <select v-model="form.category" class="field-input">
-                <option v-for="cat in categories.filter(c => c !== 'Todas')" :key="cat" :value="cat">{{ cat }}</option>
+              <select v-model="form.category" class="sort-select">
+                <option v-for="cat in categoryOptions" :key="cat" :value="cat">{{ cat }}</option>
+                <option value="__new__">Nueva categoría</option>
               </select>
+            </label>
+            <label v-if="form.category === '__new__'" class="field field-full">
+              <span class="field-label">Nueva categoría</span>
+              <input v-model="form.customCategory" class="field-input" type="text" placeholder="Ej. Historia" />
             </label>
             <div class="field-row">
               <label class="field">
-                <span class="field-label">Precio (Bs) *</span>
-                <input v-model="form.price" class="field-input" type="number" min="0" step="0.01" placeholder="0.00" required />
+                <span class="field-label">Precio (Bs) {{ editingId ? '' : '*' }}</span>
+                <input v-model="form.price" class="field-input" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label class="field">
-                <span class="field-label">Stock *</span>
-                <input v-model="form.stock" class="field-input" type="number" min="0" step="1" placeholder="0" required />
+                <span class="field-label">Stock</span>
+                <input v-model="form.stock" class="field-input" type="number" min="0" step="1" placeholder="0" />
               </label>
             </div>
             <label class="field field-full">
-              <span class="field-label">Descripción *</span>
-              <textarea v-model="form.description" class="field-input field-textarea" rows="4" placeholder="Una breve descripción del libro..." required></textarea>
+              <span class="field-label">Descripción</span>
+              <textarea v-model="form.description" class="field-input field-textarea" rows="4" placeholder="Una breve descripción del libro..."></textarea>
             </label>
           </div>
 
