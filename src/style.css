@@ -1760,6 +1760,15 @@ select.field-input {
   color: #fffaf6;
 }
 
+.chat-send.chat-stop {
+  width: auto;
+  padding: 0 12px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 /* ==========================================
    Cookies
    ========================================== */

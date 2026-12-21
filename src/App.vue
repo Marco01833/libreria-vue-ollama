@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { PAGE_SIZE, coverStyle, formatPrice, loadBooks, makeId, pickPalette, saveBooks } from './aurora.js'
 import { SYSTEM_PROMPT, fetchModels, sendChat } from './ollama.js'
 
@@ -40,6 +40,8 @@ const chatLoading = ref(false)
 const chatStatus = ref('Conecta con Ollama para empezar.')
 const modelsLoading = ref(false)
 const modelError = ref('')
+const chatMessagesElement = ref(null)
+let activeChatController = null
 
 // Formulario
 const form = reactive({
@@ -341,10 +343,15 @@ function clearChat() {
   chatStatus.value = models.value.length ? 'Conversación reiniciada.' : chatStatus.value
 }
 
+// Desconecta la petición activa del modelo
+function stopMessage() {
+  activeChatController?.abort()
+}
+
 // Envía un mensaje al modelo seleccionado
 async function sendMessage() {
   const text = chatInput.value.trim()
-  if (!text || chatLoading.value) return
+  if (!text || chatLoading.value || activeChatController) return
 
   if (!selectedModel.value) {
     modelError.value = 'Selecciona un modelo antes de enviar un mensaje.'
@@ -356,6 +363,8 @@ async function sendMessage() {
   chatInput.value = ''
   chatLoading.value = true
   chatStatus.value = 'Pensando...'
+  const controller = new AbortController()
+  activeChatController = controller
 
   // Prepara el historial para la API (system + conversación)
   const payloadMessages = [
@@ -364,10 +373,20 @@ async function sendMessage() {
   ]
 
   try {
-    const reply = await sendChat({ model: selectedModel.value, messages: payloadMessages })
+    const reply = await sendChat({
+      model: selectedModel.value,
+      messages: payloadMessages,
+      signal: controller.signal,
+    })
     chatMessages.value.push({ role: 'assistant', content: reply })
     chatStatus.value = 'Conectado a Ollama.'
   } catch (err) {
+    if (controller.signal.aborted || err?.name === 'AbortError') {
+      chatMessages.value.push({ role: 'assistant', content: 'Respuesta detenida.' })
+      chatStatus.value = 'Respuesta detenida.'
+      return
+    }
+
     // Mensaje claro cuando el modelo no responde o falla la conexión
     const detail = err?.message || 'No se pudo obtener respuesta.'
     chatMessages.value.push({
@@ -383,7 +402,10 @@ async function sendMessage() {
       modelError.value = `El modelo seleccionado no respondió. ${detail}`
     }
   } finally {
-    chatLoading.value = false
+    if (activeChatController === controller) {
+      activeChatController = null
+      chatLoading.value = false
+    }
   }
 }
 
@@ -392,6 +414,14 @@ function useSuggestion(text) {
   chatInput.value = text
   sendMessage()
 }
+
+// Mantiene visible el mensaje más reciente
+watch(chatMessages, async () => {
+  await nextTick()
+  if (chatMessagesElement.value) {
+    chatMessagesElement.value.scrollTop = chatMessagesElement.value.scrollHeight
+  }
+}, { deep: true })
 
 // Reinicia la paginación cuando cambian búsqueda/filtro/orden
 watch([search, activeCategory, sortBy], () => {
@@ -418,6 +448,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', handleScroll)
+  activeChatController?.abort()
 })
 
 // Helpers para el template
@@ -928,7 +959,7 @@ const cover = (palette) => coverStyle(palette)
             <p v-if="modelError" class="chat-alert" role="status">{{ modelError }}</p>
           </div>
 
-          <div class="chat-messages" aria-label="Mensajes del chat" aria-live="polite">
+          <div ref="chatMessagesElement" class="chat-messages" aria-label="Mensajes del chat" aria-live="polite">
             <div
               v-for="(msg, i) in chatMessages"
               :key="i"
@@ -962,7 +993,10 @@ const cover = (palette) => coverStyle(palette)
               autocomplete="off"
               :disabled="chatLoading"
             />
-            <button class="chat-send" type="submit" aria-label="Enviar mensaje" :disabled="chatLoading || !chatInput.trim()">
+            <button v-if="chatLoading" class="chat-send chat-stop" type="button" aria-label="Detener respuesta" @click="stopMessage">
+              Detener
+            </button>
+            <button v-else class="chat-send" type="submit" aria-label="Enviar mensaje" :disabled="!chatInput.trim()">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                 <path d="M22 2 11 13M22 2 15 22l-4-9-9-4 20-7Z" />
               </svg>

@@ -21,10 +21,11 @@ export async function fetchModels() {
 }
 
 // Envía la conversación al modelo seleccionado (sin streaming)
-export async function sendChat({ model, messages }) {
+export async function sendChat({ model, messages, signal }) {
   const res = await fetch(OLLAMA_CHAT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       model,
       messages,

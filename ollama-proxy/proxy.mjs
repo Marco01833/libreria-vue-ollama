@@ -71,22 +71,58 @@ const server = http.createServer(async (req, res) => {
         : {},
     }
 
-    const proxyReq = http.request(options, (proxyRes) => {
-      setCors(res)
-      res.writeHead(proxyRes.statusCode || 502, {
-        'Content-Type': proxyRes.headers['content-type'] || 'application/json; charset=utf-8',
+    let proxyRes
+    let clientDisconnected = false
+    const proxyReq = http.request(options, (response) => {
+      proxyRes = response
+      response.on('error', () => {
+        if (!clientDisconnected && !res.destroyed && !res.writableEnded) {
+          res.destroy()
+        }
       })
-      proxyRes.pipe(res)
+      if (clientDisconnected) {
+        proxyRes.destroy()
+        return
+      }
+
+      setCors(res)
+      res.writeHead(response.statusCode || 502, {
+        'Content-Type': response.headers['content-type'] || 'application/json; charset=utf-8',
+      })
+      response.pipe(res)
+    })
+
+    // Propaga el cierre del cliente a la petición reenviada a Ollama
+    const abortForwardedRequest = () => {
+      if (clientDisconnected) return
+      clientDisconnected = true
+      proxyReq.destroy()
+      proxyRes?.destroy()
+    }
+
+    req.once('aborted', abortForwardedRequest)
+    res.once('close', () => {
+      if (!res.writableEnded) abortForwardedRequest()
     })
 
     proxyReq.on('error', () => {
-      sendJson(res, 502, { error: 'No se pudo conectar con Ollama en 127.0.0.1:11434.' })
+      if (clientDisconnected || res.destroyed || res.writableEnded) return
+      if (res.headersSent) {
+        res.destroy()
+      } else {
+        sendJson(res, 502, { error: 'No se pudo conectar con Ollama en 127.0.0.1:11434.' })
+      }
     })
 
-    if (isChat) proxyReq.write(body || '')
-    proxyReq.end()
+    if (req.aborted || res.destroyed) abortForwardedRequest()
+    if (!clientDisconnected) {
+      if (isChat) proxyReq.write(body || '')
+      proxyReq.end()
+    }
   } catch (err) {
-    sendJson(res, 500, { error: err.message || 'Error interno en el puente.' })
+    if (!req.aborted && !res.destroyed) {
+      sendJson(res, 500, { error: err.message || 'Error interno en el puente.' })
+    }
   }
 })
 
