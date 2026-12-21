@@ -332,6 +332,8 @@ async function loadModels() {
 
 // Reinicia la conversación (conserva modelo seleccionado)
 function clearChat() {
+  // Cancela primero para impedir que una respuesta anterior reaparezca
+  activeChatController?.abort('conversation-reset')
   chatMessages.value = [
     {
       role: 'assistant',
@@ -345,7 +347,13 @@ function clearChat() {
 
 // Desconecta la petición activa del modelo
 function stopMessage() {
-  activeChatController?.abort()
+  activeChatController?.abort('user-stop')
+}
+
+function announceStoppedMessage(controller) {
+  if (controller.signal.reason !== 'user-stop') return
+  chatMessages.value.push({ role: 'assistant', content: 'Respuesta detenida.' })
+  chatStatus.value = 'Respuesta detenida.'
 }
 
 // Envía un mensaje al modelo seleccionado
@@ -378,12 +386,15 @@ async function sendMessage() {
       messages: payloadMessages,
       signal: controller.signal,
     })
+    if (controller.signal.aborted) {
+      announceStoppedMessage(controller)
+      return
+    }
     chatMessages.value.push({ role: 'assistant', content: reply })
     chatStatus.value = 'Conectado a Ollama.'
   } catch (err) {
     if (controller.signal.aborted || err?.name === 'AbortError') {
-      chatMessages.value.push({ role: 'assistant', content: 'Respuesta detenida.' })
-      chatStatus.value = 'Respuesta detenida.'
+      announceStoppedMessage(controller)
       return
     }
 
@@ -448,7 +459,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', handleScroll)
-  activeChatController?.abort()
+  activeChatController?.abort('component-unmounted')
 })
 
 // Helpers para el template
@@ -924,7 +935,7 @@ const cover = (palette) => coverStyle(palette)
               </span>
               <div>
                 <p id="chat-title" class="chat-title">Asistente Aurora</p>
-                <p class="chat-status">
+                <p class="chat-status" role="status" aria-live="polite" :aria-busy="chatLoading">
                   <span class="status-dot" :class="{ 'is-offline': !!modelError, 'is-loading': chatLoading || modelsLoading }" aria-hidden="true"></span>
                   {{ chatLoading ? 'Escribiendo...' : chatStatus }}
                 </p>
@@ -940,7 +951,7 @@ const cover = (palette) => coverStyle(palette)
           <div class="chat-toolbar">
             <label class="chat-model-label" for="model-select">Modelo</label>
             <div class="chat-model-row">
-              <select id="model-select" v-model="selectedModel" class="chat-model-select" :disabled="modelsLoading || models.length === 0">
+              <select id="model-select" v-model="selectedModel" class="chat-model-select" :disabled="modelsLoading || chatLoading || models.length === 0">
                 <option v-if="models.length === 0" value="">Sin modelos</option>
                 <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
               </select>
