@@ -148,6 +148,8 @@ export function normalizeBook(book, index = 0) {
     author: String(book.author || '').trim(),
     category: String(book.category || 'Sin categoría').trim() || 'Sin categoría',
     description: String(book.description || '').trim(),
+    // Imagen en Data URL (base64) guardada localmente; cadena vacía si no hay
+    image: typeof book.image === 'string' ? book.image : '',
     price: Number.isFinite(price) && price >= 0 ? price : 0,
     stock: Number.isFinite(stock) && stock >= 0 ? Math.floor(stock) : 0,
     palette: Array.isArray(book.palette) && book.palette.length >= 2 ? book.palette : pickPalette(index),

@@ -854,6 +854,24 @@ a:focus-visible {
   overflow: hidden;
 }
 
+/* Imagen real de portada: cubre la tarjeta manteniendo la composición */
+.book-cover-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Capa suave para mantener legible el texto sobre fotos claras */
+.book-cover.has-image::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(42, 33, 28, 0.06) 0%, rgba(42, 33, 28, 0.56) 100%);
+}
+
 .book-cover-inner {
   position: relative;
   z-index: 2;
@@ -893,6 +911,7 @@ a:focus-visible {
   flex-direction: column;
   gap: 8px;
   opacity: 0.45;
+  z-index: 2;
 }
 
 .book-cover-decor span {
@@ -1426,6 +1445,106 @@ select.field-input {
   background-repeat: no-repeat;
   background-position: right 14px center;
   cursor: pointer;
+}
+
+/* Selector de imagen con vista previa (integrado al formulario existente) */
+.image-picker {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.image-preview {
+  width: 160px;
+  aspect-ratio: 4 / 5;
+  border: 1px solid #daced1;
+  border-radius: var(--radius);
+  background: var(--surface-alt);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.image-preview.has-image {
+  border-color: #cfc2b3;
+}
+
+.image-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.image-preview-placeholder {
+  padding: 14px;
+  text-align: center;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.image-picker-controls {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.image-file-input {
+  width: 100%;
+  max-width: 100%;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.image-file-input::file-selector-button {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin-right: 12px;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.image-file-input::file-selector-button:hover {
+  border-color: #cfc2b3;
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.image-picker-hint {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-soft);
+}
+
+.image-picker-name {
+  font-size: 13px;
+  color: var(--ink-muted);
+  word-break: break-word;
+}
+
+.image-picker-name-label {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.image-remove-btn {
+  align-self: flex-start;
+  margin-top: 4px;
 }
 
 .modal-actions {
@@ -1964,7 +2083,8 @@ select.field-input {
   }
 
   .form-grid,
-  .field-row {
+  .field-row,
+  .image-picker {
     grid-template-columns: 1fr;
   }
 

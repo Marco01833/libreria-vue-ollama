@@ -10,6 +10,10 @@ const activeCategory = ref('Todas')
 const sortBy = ref('featured')
 const visibleCount = ref(PAGE_SIZE)
 
+// Límites de imagen (localStorage tiene capacidad limitada)
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
+const MAX_IMAGE_SIZE = 500 * 1024 // 500 KB
+
 // Tema guardado
 const savedTheme = window.localStorage.getItem('aurora-theme')
 const theme = ref(savedTheme === 'dark' ? 'dark' : 'light')
@@ -38,6 +42,9 @@ const modelError = ref('')
 const chatMessagesElement = ref(null)
 let activeChatController = null
 
+// Referencia al input de archivo para poder limpiarlo al fallar la validación
+const imageInput = ref(null)
+
 // Formulario
 const form = reactive({
   title: '',
@@ -47,6 +54,9 @@ const form = reactive({
   description: '',
   price: '',
   stock: '',
+  // Imagen local (Data URL) y nombre para la vista previa
+  image: '',
+  imageName: '',
 })
 
 // Categorías únicas derivadas del catálogo
@@ -127,6 +137,50 @@ function scrollToCatalog() {
   document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+// Lee la imagen seleccionada, valida tipo/tamaño y la guarda como Data URL local
+function handleImageChange(event) {
+  const file = event.target.files?.[0]
+  // Si el usuario cancela el selector, no se altera la imagen actual
+  if (!file) return
+
+  if (!IMAGE_TYPES.includes(file.type)) {
+    formError.value = 'La imagen no es válida. Usa JPG, PNG, GIF o WEBP.'
+    // Se descarta la selección inválida; se conserva la última imagen válida (si había)
+    if (imageInput.value) imageInput.value.value = ''
+    if (!form.image) form.imageName = ''
+    return
+  }
+
+  if (file.size > MAX_IMAGE_SIZE) {
+    const maxKb = Math.round(MAX_IMAGE_SIZE / 1024)
+    formError.value = `La imagen es demasiado grande. El tamaño máximo es ${maxKb} KB.`
+    if (imageInput.value) imageInput.value.value = ''
+    if (!form.image) form.imageName = ''
+    return
+  }
+
+  const reader = new FileReader()
+  reader.onload = () => {
+    form.image = String(reader.result || '')
+    form.imageName = file.name
+    // Limpia el error si la imagen previa era la causa
+    if (formError.value.toLowerCase().includes('imagen')) formError.value = ''
+  }
+  reader.onerror = () => {
+    formError.value = 'No se pudo leer la imagen seleccionada. Intenta con otro archivo.'
+    if (imageInput.value) imageInput.value.value = ''
+    // Conserva la imagen válida anterior si existía
+  }
+  reader.readAsDataURL(file)
+}
+
+// Quita la imagen seleccionada (obliga a elegir otra antes de guardar)
+function removeImage() {
+  form.image = ''
+  form.imageName = ''
+  if (imageInput.value) imageInput.value.value = ''
+}
+
 // Tema claro/oscuro
 function toggleTheme() {
   theme.value = theme.value === 'light' ? 'dark' : 'light'
@@ -142,6 +196,8 @@ function resetForm() {
   form.description = ''
   form.price = ''
   form.stock = ''
+  form.image = ''
+  form.imageName = ''
   formError.value = ''
 }
 
@@ -160,6 +216,9 @@ function openEditModal(book) {
   form.description = book.description
   form.price = String(book.price)
   form.stock = String(book.stock)
+  // Conserva la imagen existente y muestra un nombre orientativo
+  form.image = book.image || ''
+  form.imageName = book.image ? 'Imagen actual' : ''
   formError.value = ''
   showBookModal.value = true
 }
@@ -177,6 +236,9 @@ function validateForm() {
 
   if (!editingId.value && !title) return 'El título es obligatorio.'
   if (!editingId.value && !author) return 'El autor es obligatorio.'
+
+  // La imagen es obligatoria: se exige al crear y no se permite dejar vacía al editar
+  if (!form.image) return 'La imagen es obligatoria. Selecciona una imagen válida.'
 
   if (!editingId.value && !priceText) return 'El precio es obligatorio.'
   if (priceText) {
@@ -225,6 +287,8 @@ function saveBook() {
     author: existing ? (author || existing.author) : author,
     category: category || (existing?.category || 'Sin categoría'),
     description: form.description.trim(),
+    // Imagen local persistida (Data URL)
+    image: form.image,
     price: existing
       ? (priceText ? Number(priceText) : existing.price)
       : Number(priceText),
@@ -638,7 +702,15 @@ const cover = (palette) => coverStyle(palette)
           <!-- Grid de libros -->
           <div v-if="!emptyCatalog" class="book-grid">
             <article v-for="book in visibleBooks" :key="book.id" class="book-card">
-              <div class="book-cover" :style="cover(book.palette)">
+              <div class="book-cover" :class="{ 'has-image': !!book.image }" :style="cover(book.palette)">
+                <!-- Si hay imagen local, se muestra; si no, se conserva la portada generada -->
+                <img
+                  v-if="book.image"
+                  :src="book.image"
+                  :alt="`Portada de ${book.title}`"
+                  class="book-cover-image"
+                  loading="lazy"
+                />
                 <div class="book-cover-inner">
                   <p class="book-cover-category">{{ book.category }}</p>
                   <p class="book-cover-title">{{ book.title }}</p>
@@ -851,6 +923,41 @@ const cover = (palette) => coverStyle(palette)
                 <input v-model="form.stock" class="field-input" type="number" min="0" step="1" placeholder="0" />
               </label>
             </div>
+            <div class="field field-full">
+              <span class="field-label" id="book-image-label">Imagen de portada *</span>
+              <div class="image-picker">
+                <div class="image-preview" :class="{ 'has-image': !!form.image }">
+                  <img v-if="form.image" :src="form.image" alt="Vista previa de la portada" class="image-preview-img" />
+                  <div v-else class="image-preview-placeholder">
+                    <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+                      <rect x="3" y="4" width="18" height="16" rx="2" />
+                      <circle cx="8.5" cy="9" r="1.2" />
+                      <path d="m21 16-4.8-4.8a1 1 0 0 0-1.4 0L5 21" />
+                    </svg>
+                    <span>Sin imagen seleccionada</span>
+                  </div>
+                </div>
+                <div class="image-picker-controls">
+                  <input
+                    ref="imageInput"
+                    id="book-image"
+                    class="image-file-input"
+                    type="file"
+                    accept="image/jpeg,image/png,image/gif,image/webp,.jpg,.jpeg,.png,.gif,.webp"
+                    aria-labelledby="book-image-label"
+                    @change="handleImageChange"
+                  />
+                  <p class="image-picker-hint">Formatos: JPG, PNG, GIF o WEBP. Tamaño máximo: 500 KB.</p>
+                  <p v-if="form.imageName" class="image-picker-name" :title="form.imageName">
+                    <span class="image-picker-name-label">Archivo:</span> {{ form.imageName }}
+                  </p>
+                  <button v-if="form.image" type="button" class="btn-secondary btn-sm image-remove-btn" @click="removeImage">
+                    Quitar imagen
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <label class="field field-full">
               <span class="field-label">Descripción</span>
               <textarea v-model="form.description" class="field-input field-textarea" rows="4" placeholder="Una breve descripción del libro..."></textarea>
