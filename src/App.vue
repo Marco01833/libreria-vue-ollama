@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { DEMO_ACCOUNTS, PAGE_SIZE, SESSION_KEY, coverStyle, formatPrice, loadBooks, makeId, pickPalette, saveBooks } from './aurora.js'
+import { DEMO_ACCOUNTS, ORDERS_KEY, PAGE_SIZE, SESSION_KEY, cartKeyFor, coverStyle, formatPrice, loadBooks, loadCart, loadOrders, makeId, pickPalette, saveBooks, saveCart, saveOrders } from './aurora.js'
 import { SYSTEM_PROMPT, fetchModels, sendChat } from './ollama.js'
 
 // Estado principal (cargado desde localStorage)
@@ -36,6 +36,15 @@ const showLoginModal = ref(false)
 const loginError = ref('')
 const loginForm = reactive({ username: '', password: '' })
 
+// Carrito y pedidos (demo frontend, persistidos en localStorage)
+const cartItems = ref([]) // [{ bookId, quantity }] asociado al cliente activo
+const orders = ref(loadOrders())
+const showCart = ref(false)
+const showHistory = ref(false)
+const historyTab = ref('compras') // 'compras' | 'ventas'
+const checkoutConfirm = ref(false)
+const checkoutError = ref('')
+
 // Chat (Ollama local)
 const models = ref([])
 const selectedModel = ref('')
@@ -54,6 +63,45 @@ const imageInput = ref(null)
 // Roles derivados de la sesión (controlan la UI; no es seguridad real)
 const isAdmin = computed(() => currentUser.value?.role === 'administrador')
 const isClient = computed(() => currentUser.value?.role === 'cliente')
+
+// --- Carrito (solo cliente) ---
+// Enlaza items del carrito con el libro actual para mostrar datos y validar stock en vivo
+const cartLines = computed(() => {
+  return cartItems.value
+    .map((item) => {
+      const book = books.value.find((b) => b.id === item.bookId)
+      if (!book) return null
+      const quantity = Math.max(1, Math.floor(Number(item.quantity) || 1))
+      const maxQty = Math.max(0, Math.floor(Number(book.stock) || 0))
+      const clampedQty = Math.min(quantity, maxQty)
+      const lineTotal = book.price * clampedQty
+      return {
+        bookId: book.id,
+        book,
+        quantity: clampedQty,
+        maxQty,
+        lineTotal,
+        // Se usa para avisar si el stock cambió desde que se añadió
+        exceedsStock: quantity > maxQty || maxQty === 0,
+      }
+    })
+    .filter(Boolean)
+})
+
+const cartCount = computed(() => cartLines.value.reduce((sum, l) => sum + l.quantity, 0))
+const cartTotal = computed(() => cartLines.value.reduce((sum, l) => sum + l.lineTotal, 0))
+const cartHasIssues = computed(() => cartLines.value.some((l) => l.exceedsStock || l.maxQty === 0))
+
+// Historiales (derivados de pedidos guardados)
+const myOrders = computed(() => {
+  if (!currentUser.value) return []
+  return orders.value.filter((o) => o.customer === currentUser.value.username)
+})
+const visibleOrders = computed(() => {
+  // Admin puede ver todas las ventas; el cliente solo las suyas
+  if (isAdmin.value) return historyTab.value === 'ventas' ? orders.value : myOrders.value
+  return myOrders.value
+})
 
 function loadSession() {
   try {
@@ -74,6 +122,184 @@ function persistSession(user) {
   } else {
     window.localStorage.removeItem(SESSION_KEY)
   }
+}
+
+function formatDate(value) {
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString('es-VE', { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+// Carga el carrito del cliente activo; otros usuarios no ven este carrito
+function syncCartForUser(user) {
+  if (user?.role === 'cliente') {
+    cartItems.value = loadCart(user.username)
+  } else {
+    cartItems.value = []
+  }
+  checkoutConfirm.value = false
+  checkoutError.value = ''
+}
+
+function openHistory(tab = 'compras') {
+  // Solo muestra historiales a usuarios con sesión y según su rol
+  if (!currentUser.value) return
+  historyTab.value = isAdmin.value ? 'ventas' : 'compras'
+  if (isAdmin.value && (tab === 'ventas' || tab === 'compras')) historyTab.value = tab
+  showHistory.value = true
+}
+
+function closeHistory() {
+  showHistory.value = false
+}
+
+function openCart() {
+  if (!isClient.value) return
+  checkoutConfirm.value = false
+  checkoutError.value = ''
+  showCart.value = true
+}
+
+function closeCart() {
+  showCart.value = false
+  checkoutConfirm.value = false
+  checkoutError.value = ''
+}
+
+function addToCart(book) {
+  // El carrito es solo para clientes con sesión iniciada
+  if (!currentUser.value) {
+    showToast('Inicia sesión como cliente para comprar.')
+    openLoginModal()
+    return
+  }
+  if (!isClient.value) {
+    showToast('El carrito está disponible para clientes.')
+    return
+  }
+  const stock = Math.max(0, Math.floor(Number(book.stock) || 0))
+  if (stock <= 0) {
+    showToast('Este libro está agotado.')
+    return
+  }
+  const existing = cartItems.value.find((i) => i.bookId === book.id)
+  const currentQty = existing ? existing.quantity : 0
+  if (currentQty >= stock) {
+    showToast('No puedes añadir más unidades que el stock disponible.')
+    return
+  }
+  if (existing) {
+    existing.quantity = currentQty + 1
+  } else {
+    cartItems.value.push({ bookId: book.id, quantity: 1 })
+  }
+  showToast(`“${book.title}” se añadió al carrito.`)
+}
+
+function updateCartQty(bookId, nextQty) {
+  const item = cartItems.value.find((i) => i.bookId === bookId)
+  const book = books.value.find((b) => b.id === bookId)
+  if (!item || !book) return
+  const maxQty = Math.max(0, Math.floor(Number(book.stock) || 0))
+  // Cantidad acotada entre 1 y el stock disponible
+  const qty = Math.min(Math.max(1, Math.floor(Number(nextQty) || 1)), Math.max(1, maxQty))
+  if (maxQty === 0) {
+    // Si ya no hay stock, se mantiene pero se avisará al confirmar
+    item.quantity = 1
+    return
+  }
+  item.quantity = qty
+}
+
+function incrementCart(bookId) {
+  const item = cartItems.value.find((i) => i.bookId === bookId)
+  if (!item) return
+  updateCartQty(bookId, item.quantity + 1)
+}
+
+function decrementCart(bookId) {
+  const item = cartItems.value.find((i) => i.bookId === bookId)
+  if (!item) return
+  if (item.quantity <= 1) {
+    removeFromCart(bookId)
+    return
+  }
+  updateCartQty(bookId, item.quantity - 1)
+}
+
+function removeFromCart(bookId) {
+  cartItems.value = cartItems.value.filter((i) => i.bookId !== bookId)
+  checkoutError.value = ''
+}
+
+function clearCart() {
+  cartItems.value = []
+  checkoutConfirm.value = false
+  checkoutError.value = ''
+}
+
+function goToCheckout() {
+  checkoutError.value = ''
+  if (!cartLines.value.length) {
+    checkoutError.value = 'Tu carrito está vacío.'
+    return
+  }
+  // Revalida stock antes de mostrar el resumen final
+  const issue = cartLines.value.find((l) => l.maxQty === 0 || l.quantity > l.maxQty)
+  if (issue) {
+    checkoutError.value = `No hay stock suficiente para “${issue.book.title}”. Ajusta la cantidad.`
+    return
+  }
+  checkoutConfirm.value = true
+}
+
+function confirmPurchase() {
+  if (!isClient.value || !currentUser.value) return
+  if (!cartLines.value.length) {
+    checkoutError.value = 'Tu carrito está vacío.'
+    return
+  }
+  // Validación final contra el stock actual (evita confirmar si cambió)
+  for (const line of cartLines.value) {
+    const book = books.value.find((b) => b.id === line.bookId)
+    const stock = Math.max(0, Math.floor(Number(book?.stock) || 0))
+    if (!book || stock < line.quantity) {
+      checkoutError.value = `Stock insuficiente para “${line.book?.title || 'un libro'}”. Revisa tu carrito.`
+      checkoutConfirm.value = false
+      return
+    }
+  }
+
+  // Construye el pedido con copia de datos para que el historial no cambie si se edita el libro
+  const order = {
+    id: makeId(),
+    createdAt: new Date().toISOString(),
+    customer: currentUser.value.username,
+    customerLabel: currentUser.value.label,
+    items: cartLines.value.map((l) => ({
+      bookId: l.bookId,
+      title: l.book.title,
+      price: Number(l.book.price) || 0,
+      image: l.book.image || '',
+      quantity: l.quantity,
+      lineTotal: l.lineTotal,
+    })),
+    total: cartTotal.value,
+  }
+
+  // Descuenta stock real del catálogo
+  for (const line of cartLines.value) {
+    const book = books.value.find((b) => b.id === line.bookId)
+    if (book) {
+      book.stock = Math.max(0, Math.floor(Number(book.stock) || 0) - line.quantity)
+    }
+  }
+
+  orders.value.unshift(order)
+  saveOrders(orders.value)
+  clearCart()
+  showCart.value = false
+  showToast('Compra simulada confirmada. Gracias por tu pedido.')
 }
 
 // Formulario
@@ -191,16 +417,20 @@ function handleLogin() {
   }
   currentUser.value = { username: account.username, role: account.role, label: account.label }
   persistSession(currentUser.value)
+  syncCartForUser(currentUser.value)
   showLoginModal.value = false
   showToast(`Sesión iniciada como ${account.label}.`)
 }
 
 function logout() {
+  // Al salir se oculta el carrito/historial; el carrito del cliente queda guardado por usuario
   currentUser.value = null
   persistSession(null)
-  // Cierra modales de administración al salir de la sesión
+  syncCartForUser(null)
   showBookModal.value = false
   showDeleteModal.value = false
+  showCart.value = false
+  showHistory.value = false
   pendingDelete.value = null
   showToast('Sesión cerrada.')
 }
@@ -589,11 +819,21 @@ watch(books, (value) => {
   saveBooks(value)
 }, { deep: true })
 
+// Persiste el carrito del cliente activo (aislado por usuario)
+watch(cartItems, (value) => {
+  if (currentUser.value?.role === 'cliente') {
+    saveCart(currentUser.value.username, value)
+  }
+  // Si cambia el carrito, se obliga a revisar el resumen otra vez
+  checkoutConfirm.value = false
+}, { deep: true })
+
 onMounted(() => {
   window.addEventListener('scroll', handleScroll, { passive: true })
   handleScroll()
-  // Restaura sesión demo si existe (localStorage, mismo esquema del proyecto)
+  // Restaura sesión demo y su carrito asociado (si es cliente)
   currentUser.value = loadSession()
+  syncCartForUser(currentUser.value)
   loadModels()
 })
 
@@ -657,17 +897,34 @@ const cover = (palette) => coverStyle(palette)
               <span class="session-name">{{ currentUser.username }}</span>
               <span class="session-role">{{ currentUser.label }}</span>
             </span>
-            <!-- Navegación preparada para futuras secciones (sin implementar aún) -->
-            <button v-if="isAdmin" type="button" class="session-link-btn" disabled title="Disponible próximamente">
+            <!-- Historiales por rol (datos locales de demostración) -->
+            <button v-if="isAdmin" type="button" class="session-link-btn" @click="openHistory('ventas')">
               Historial de ventas
             </button>
-            <button v-if="isClient" type="button" class="session-link-btn" disabled title="Disponible próximamente">
+            <button v-if="isClient" type="button" class="session-link-btn" @click="openHistory('compras')">
               Mis compras
             </button>
             <button type="button" class="btn-secondary btn-sm session-btn" @click="logout">Cerrar sesión</button>
           </div>
           <button v-else type="button" class="btn-secondary btn-sm session-btn" @click="openLoginModal">
             Iniciar sesión
+          </button>
+
+          <!-- Carrito visible para clientes -->
+          <button
+            v-if="isClient"
+            type="button"
+            class="cart-trigger"
+            @click="openCart"
+            :aria-label="`Abrir carrito, ${cartCount} artículos`"
+            title="Ver carrito"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M6 8V6a6 6 0 1 1 12 0v2" />
+              <path d="M3 8h18l-1 13H4L3 8Z" />
+            </svg>
+            <span class="cart-trigger-label">Carrito</span>
+            <span v-if="cartCount > 0" class="cart-badge" aria-hidden="true">{{ cartCount }}</span>
           </button>
 
           <!-- CRUD visible solo para administrador -->
@@ -839,17 +1096,36 @@ const cover = (palette) => coverStyle(palette)
                     <span class="price-label">Precio</span>
                     <span class="price-value">{{ priceLabel(book.price) }}</span>
                   </p>
-                  <div v-if="isAdmin" class="book-actions">
-                    <button class="icon-btn btn-edit" type="button" @click="openEditModal(book)" :aria-label="`Editar ${book.title}`" title="Editar">
-                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                        <path d="M16.5 3.5 20.5 7.5 8 20H4v-4L16.5 3.5Z" />
+                  <div class="book-actions">
+                    <!-- Compra simulada: disponible para clientes (pide login si no hay sesión) -->
+                    <button
+                      v-if="!isAdmin"
+                      type="button"
+                      class="btn-secondary btn-sm add-cart-btn"
+                      :disabled="book.stock === 0"
+                      @click="addToCart(book)"
+                      :aria-label="`Añadir ${book.title} al carrito`"
+                      :title="book.stock === 0 ? 'Sin stock' : 'Añadir al carrito'"
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M6 8V6a6 6 0 1 1 12 0v2" />
+                        <path d="M3 8h18l-1 13H4L3 8Z" />
                       </svg>
+                      <span>{{ book.stock === 0 ? 'Agotado' : 'Añadir' }}</span>
                     </button>
-                    <button class="icon-btn btn-delete" type="button" @click="askDelete(book)" :aria-label="`Eliminar ${book.title}`" title="Eliminar">
-                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                        <path d="M6 7h12l-1 13H7L6 7Zm3-3h6l1 3H8l1-3Z" />
-                      </svg>
-                    </button>
+
+                    <template v-if="isAdmin">
+                      <button class="icon-btn btn-edit" type="button" @click="openEditModal(book)" :aria-label="`Editar ${book.title}`" title="Editar">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                          <path d="M16.5 3.5 20.5 7.5 8 20H4v-4L16.5 3.5Z" />
+                        </svg>
+                      </button>
+                      <button class="icon-btn btn-delete" type="button" @click="askDelete(book)" :aria-label="`Eliminar ${book.title}`" title="Eliminar">
+                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                          <path d="M6 7h12l-1 13H7L6 7Zm3-3h6l1 3H8l1-3Z" />
+                        </svg>
+                      </button>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -1142,6 +1418,182 @@ const cover = (palette) => coverStyle(palette)
             <button type="submit" class="btn-primary">Entrar</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- Modal: carrito (solo cliente, demo local) -->
+    <div v-if="showCart && isClient" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="cart-modal-title" @click.self="closeCart">
+      <div class="modal modal-lg">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow eyebrow-sm">
+              <span class="eyebrow-line" aria-hidden="true"></span>
+              Tu selección
+            </p>
+            <h2 id="cart-modal-title" class="modal-title">Carrito</h2>
+          </div>
+          <button class="icon-btn" type="button" @click="closeCart" aria-label="Cerrar">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <div v-if="!cartLines.length" class="empty-state empty-state-inline">
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.2">
+              <path d="M6 8V6a6 6 0 1 1 12 0v2" />
+              <path d="M3 8h18l-1 13H4L3 8Z" />
+            </svg>
+          </div>
+          <h3 class="empty-title">Tu carrito está vacío</h3>
+          <p class="empty-text">Explora el catálogo y añade los libros que te interesen.</p>
+          <button type="button" class="btn-secondary" @click="closeCart">Seguir explorando</button>
+        </div>
+
+        <div v-else class="cart-layout">
+          <div class="cart-items" aria-label="Artículos en el carrito">
+            <article v-for="line in cartLines" :key="line.bookId" class="cart-item">
+              <div class="cart-item-media">
+                <img v-if="line.book.image" :src="line.book.image" :alt="`Portada de ${line.book.title}`" class="cart-item-img" />
+                <div v-else class="cart-item-fallback" :style="cover(line.book.palette)" aria-hidden="true">
+                  <span>{{ line.book.title.slice(0, 1) }}</span>
+                </div>
+              </div>
+              <div class="cart-item-body">
+                <div class="cart-item-main">
+                  <p class="cart-item-title">{{ line.book.title }}</p>
+                  <p class="cart-item-meta">{{ line.book.author }} · {{ priceLabel(line.book.price) }}</p>
+                  <p v-if="line.exceedsStock" class="cart-item-warning" role="status">
+                    Stock insuficiente (disponible: {{ line.maxQty }}).
+                  </p>
+                </div>
+                <div class="cart-item-controls">
+                  <div class="qty-control" aria-label="Cantidad">
+                    <button type="button" class="qty-btn" @click="decrementCart(line.bookId)" aria-label="Disminuir cantidad">−</button>
+                    <input
+                      class="qty-input"
+                      type="number"
+                      min="1"
+                      :max="line.maxQty"
+                      :value="line.quantity"
+                      @change="updateCartQty(line.bookId, $event.target.value)"
+                      :aria-label="`Cantidad para ${line.book.title}`"
+                    />
+                    <button type="button" class="qty-btn" @click="incrementCart(line.bookId)" :disabled="line.quantity >= line.maxQty" aria-label="Aumentar cantidad">+</button>
+                  </div>
+                  <p class="cart-item-subtotal">
+                    <span class="cart-item-subtotal-label">Subtotal</span>
+                    <span class="cart-item-subtotal-value">{{ priceLabel(line.lineTotal) }}</span>
+                  </p>
+                  <button type="button" class="cart-remove-btn" @click="removeFromCart(line.bookId)">Quitar</button>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <div class="cart-summary">
+            <div class="cart-summary-row">
+              <span>Artículos</span>
+              <span>{{ cartCount }}</span>
+            </div>
+            <div class="cart-summary-row cart-summary-total">
+              <span>Total</span>
+              <span>{{ priceLabel(cartTotal) }}</span>
+            </div>
+
+            <p v-if="checkoutError" class="form-error" role="alert">{{ checkoutError }}</p>
+
+            <!-- Resumen claro antes de confirmar la compra simulada -->
+            <div v-if="checkoutConfirm" class="checkout-confirm">
+              <p class="checkout-confirm-title">Resumen del pedido</p>
+              <ul class="checkout-confirm-list">
+                <li v-for="line in cartLines" :key="`sum-${line.bookId}`" class="checkout-confirm-item">
+                  <span>{{ line.quantity }} × {{ line.book.title }}</span>
+                  <span>{{ priceLabel(line.lineTotal) }}</span>
+                </li>
+              </ul>
+              <p class="checkout-confirm-note">Compra simulada: no se realiza ningún pago real.</p>
+              <div class="modal-actions cart-actions">
+                <button type="button" class="btn-secondary" @click="checkoutConfirm = false">Volver</button>
+                <button type="button" class="btn-primary" @click="confirmPurchase">Confirmar compra</button>
+              </div>
+            </div>
+
+            <div v-else class="modal-actions cart-actions">
+              <button type="button" class="btn-secondary" @click="clearCart">Vaciar carrito</button>
+              <button type="button" class="btn-primary" :disabled="cartHasIssues || !cartLines.length" @click="goToCheckout">
+                Revisar pedido
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: historial (cliente: sus compras / admin: ventas) -->
+    <div v-if="showHistory && currentUser" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="history-modal-title" @click.self="closeHistory">
+      <div class="modal modal-lg">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow eyebrow-sm">
+              <span class="eyebrow-line" aria-hidden="true"></span>
+              {{ isAdmin ? 'Administración' : 'Tu cuenta' }}
+            </p>
+            <h2 id="history-modal-title" class="modal-title">{{ isAdmin ? 'Historial de ventas' : 'Mis compras' }}</h2>
+          </div>
+          <button class="icon-btn" type="button" @click="closeHistory" aria-label="Cerrar">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <div v-if="isAdmin" class="history-tabs" role="tablist" aria-label="Tipo de historial">
+          <button type="button" class="pill" :class="{ 'is-active': historyTab === 'ventas' }" role="tab" :aria-selected="historyTab === 'ventas'" @click="historyTab = 'ventas'">Ventas</button>
+          <button type="button" class="pill" :class="{ 'is-active': historyTab === 'compras' }" role="tab" :aria-selected="historyTab === 'compras'" @click="historyTab = 'compras'">Mis compras</button>
+        </div>
+
+        <div v-if="!visibleOrders.length" class="empty-state empty-state-inline">
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.2">
+              <path d="M7 3h7l5 5v13H7z" />
+              <path d="M14 3v5h5M9 13h6M9 17h6" />
+            </svg>
+          </div>
+          <h3 class="empty-title">{{ (isAdmin && historyTab === 'ventas') ? 'Aún no hay ventas registradas' : 'Aún no tienes compras' }}</h3>
+          <p class="empty-text">
+            {{ (isAdmin && historyTab === 'ventas') ? 'Cuando los clientes confirmen una compra simulada, aparecerá aquí.' : 'Cuando confirmes una compra simulada, podrás consultarla aquí.' }}
+          </p>
+        </div>
+
+        <div v-else class="orders-list">
+          <article v-for="order in visibleOrders" :key="order.id" class="order-card">
+            <div class="order-header">
+              <div>
+                <p class="order-id">Pedido #{{ order.id }}</p>
+                <p class="order-meta">
+                  <span>{{ formatDate(order.createdAt) }}</span>
+                  <span v-if="isAdmin && historyTab === 'ventas'" class="order-customer">· Cliente: {{ order.customer }}</span>
+                </p>
+              </div>
+              <p class="order-total">{{ priceLabel(order.total) }}</p>
+            </div>
+            <ul class="order-items">
+              <li v-for="(item, idx) in order.items" :key="`${order.id}-${idx}`" class="order-item">
+                <div class="order-item-media">
+                  <img v-if="item.image" :src="item.image" :alt="`Portada de ${item.title}`" class="order-item-img" />
+                  <div v-else class="order-item-fallback" aria-hidden="true">{{ item.title.slice(0, 1) }}</div>
+                </div>
+                <div class="order-item-info">
+                  <p class="order-item-title">{{ item.title }}</p>
+                  <p class="order-item-meta">{{ item.quantity }} × {{ priceLabel(item.price) }}</p>
+                </div>
+                <p class="order-item-line">{{ priceLabel(item.lineTotal) }}</p>
+              </li>
+            </ul>
+          </article>
+        </div>
       </div>
     </div>
 

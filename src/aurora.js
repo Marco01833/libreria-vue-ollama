@@ -1,7 +1,13 @@
 // Datos base y utilidades de la tienda
 export const STORAGE_KEY = 'aurora-books'
 export const SESSION_KEY = 'aurora-session'
+export const ORDERS_KEY = 'aurora-orders'
 export const PAGE_SIZE = 6
+
+// Clave de carrito por usuario para que cada cliente tenga su carrito aislado
+export function cartKeyFor(username) {
+  return `aurora-cart-${username}`
+}
 
 // Cuentas de demostración (solo frontend; no es autenticación segura para producción)
 export const DEMO_ACCOUNTS = [
@@ -179,4 +185,44 @@ export function loadBooks() {
 
 export function saveBooks(books) {
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(books))
+}
+
+// Pedidos (demo local): se guardan completos para que el historial sea estable
+export function loadOrders() {
+  try {
+    const raw = window.localStorage.getItem(ORDERS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+export function saveOrders(orders) {
+  window.localStorage.setItem(ORDERS_KEY, JSON.stringify(orders))
+}
+
+// Carrito por cliente (aislado por usuario)
+export function loadCart(username) {
+  if (!username) return []
+  try {
+    const raw = window.localStorage.getItem(cartKeyFor(username))
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .map((item) => ({
+        bookId: item?.bookId,
+        quantity: Math.max(1, Math.floor(Number(item?.quantity) || 1)),
+      }))
+      .filter((item) => item.bookId != null)
+  } catch {
+    return []
+  }
+}
+
+export function saveCart(username, items) {
+  if (!username) return
+  window.localStorage.setItem(cartKeyFor(username), JSON.stringify(items))
 }
