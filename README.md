@@ -8,6 +8,7 @@ Aplicación web para explorar y administrar un catálogo de libros, con un asist
 
 - [Características](#características)
 - [Tecnologías y arquitectura](#tecnologías-y-arquitectura)
+- [Versiones descargables](#versiones-descargables)
 - [Requisitos](#requisitos)
 - [Instalación y ejecución local](#instalación-y-ejecución-local)
 - [Modelo personalizado](#modelo-personalizado)
@@ -53,6 +54,37 @@ Aplicación web para explorar y administrar un catálogo de libros, con un asist
 | Servidor web | Nginx | Entrega del build y proxy de Ollama en despliegue |
 
 El navegador solicita `/ollama/api/tags` y `/ollama/api/chat`. El proxy Node.js reenvía esas rutas a Ollama en `127.0.0.1:11434` y escucha por defecto en `127.0.0.1:11435`.
+
+## Versiones descargables
+
+Cada enlace descarga el código fuente de la etiqueta indicada en formato ZIP. Después de descomprimirlo, entra en la carpeta extraída, instala las dependencias con `npm install` y ejecuta `npm run dev`. Las versiones desde `v0.3-ollama-chat` incluyen la integración con Ollama; para usar el chat también debes iniciar Ollama y el puente local, como se explica en la sección de instalación.
+
+| Versión | Cambios principales | Descarga |
+| --- | --- | --- |
+| `v0.1-vue-inicial` | Proyecto inicial de Vue 3 y Vite. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.1-vue-inicial.zip) |
+| `v0.1-diseno-aurora` | Diseño visual de Librería Aurora. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.1-diseno-aurora.zip) |
+| `v0.1.5-correcion-tema` | Persistencia del tema y decisión de cookies. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.1.5-correcion-tema.zip) |
+| `v0.2-validacion-filtros` | Validaciones, filtros y ordenamiento del catálogo. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.2-validacion-filtros.zip) |
+| `v0.3-ollama-chat` | Chat con Ollama, selección de modelos y proxy local. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.3-ollama-chat.zip) |
+| `v0.3.5-cancelar-ollama` | Cancelación de respuestas del chat. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.3.5-cancelar-ollama.zip) |
+| `v0.4-modificacion-menor` | Ajuste menor para pruebas de acceso por IP. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.4-modificacion-menor.zip) |
+| `v0.4-version-estable` | Etiqueta estable que apunta al mismo commit que `v0.5-version-estable`. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.4-version-estable.zip) |
+| `v0.5-version-estable` | Versión estable del chat y control de cancelación. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.5-version-estable.zip) |
+| `v0.5.5-chat` | Ajustes a las respuestas del chat y al contexto del catálogo. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.5.5-chat.zip) |
+| `v0.6-imagenes` | Carga de imágenes para los libros. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.6-imagenes.zip) |
+| `v0.7-sesion` | Inicio de sesión demostrativo y vistas por rol. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.7-sesion.zip) |
+| `v0.7.5-historial-carrito` | Carrito, compra simulada, actualización de stock e historiales. | [Descargar ZIP](https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.7.5-historial-carrito.zip) |
+
+Para descargar, por ejemplo, `v0.7.5-historial-carrito` desde una terminal:
+
+```bash
+curl -L -o libreria-vue-ollama-v0.7.5-historial-carrito.zip \
+  https://github.com/Marco01833/libreria-vue-ollama/archive/refs/tags/v0.7.5-historial-carrito.zip
+unzip libreria-vue-ollama-v0.7.5-historial-carrito.zip
+cd libreria-vue-ollama-v0.7.5-historial-carrito
+npm install
+npm run dev
+```
 
 ## Requisitos
 
