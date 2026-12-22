@@ -29,12 +29,7 @@ const formError = ref('')
 // Chat (Ollama local)
 const models = ref([])
 const selectedModel = ref('')
-const chatMessages = ref([
-  {
-    role: 'assistant',
-    content: 'Hola, soy el asistente de Librería Aurora. Puedo ayudarte a encontrar tu próxima lectura. ¿Qué te apetece leer hoy?',
-  },
-])
+const chatMessages = ref([])
 const chatInput = ref('')
 const chatLoading = ref(false)
 const chatStatus = ref('Conecta con Ollama para empezar.')
@@ -334,12 +329,7 @@ async function loadModels() {
 function clearChat() {
   // Cancela primero para impedir que una respuesta anterior reaparezca
   activeChatController?.abort('conversation-reset')
-  chatMessages.value = [
-    {
-      role: 'assistant',
-      content: 'Hola, soy el asistente de Librería Aurora. Puedo ayudarte a encontrar tu próxima lectura. ¿Qué te apetece leer hoy?',
-    },
-  ]
+  chatMessages.value = []
   chatInput.value = ''
   modelError.value = ''
   chatStatus.value = models.value.length ? 'Conversación reiniciada.' : chatStatus.value
@@ -375,8 +365,15 @@ async function sendMessage() {
   activeChatController = controller
 
   // Prepara el historial para la API (system + conversación)
+  const catalogContext = books.value.length
+    ? books.value.map((book) => `- ${book.title} | autor: ${book.author} | categoría: ${book.category} | precio: ${formatPrice(book.price)} | stock: ${Number(book.stock) || 0}`).join('\n')
+    : 'El catálogo está vacío.'
+  const totalBooks = books.value.length
+  const totalStock = books.value.reduce((sum, book) => sum + (Number(book.stock) || 0), 0)
+  const catalogFacts = `TOTAL EXACTO DE LIBROS: ${totalBooks}. TOTAL EXACTO DE EJEMPLARES EN STOCK: ${totalStock}.`
+  const systemContext = `${SYSTEM_PROMPT}\n\n${catalogFacts}\n\nCATÁLOGO ACTUAL DE LIBRERÍA AURORA:\n${catalogContext}\n\nToma las cifras exactas anteriores como fuente de verdad; no vuelvas a estimarlas ni uses números mencionados en respuestas anteriores. Para listar libros, usa solo estos registros, una sola vez cada uno, conservando su stock. No inventes ni completes títulos, autores, categorías, precios o cantidades. Si preguntan por un tema ajeno a libros, lectura o este catálogo, responde únicamente: «Solo puedo ayudar con libros y el catálogo de Librería Aurora». Si el dato solicitado no figura en el catálogo, indícalo claramente.`
   const payloadMessages = [
-    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'system', content: systemContext },
     ...chatMessages.value.map((m) => ({ role: m.role, content: m.content })),
   ]
 
