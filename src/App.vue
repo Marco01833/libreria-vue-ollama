@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { PAGE_SIZE, coverStyle, formatPrice, loadBooks, makeId, pickPalette, saveBooks } from './aurora.js'
+import { DEMO_ACCOUNTS, PAGE_SIZE, SESSION_KEY, coverStyle, formatPrice, loadBooks, makeId, pickPalette, saveBooks } from './aurora.js'
 import { SYSTEM_PROMPT, fetchModels, sendChat } from './ollama.js'
 
 // Estado principal (cargado desde localStorage)
@@ -30,6 +30,12 @@ const pendingDelete = ref(null)
 const notice = ref({ show: false, message: '' })
 const formError = ref('')
 
+// Sesión (simulación frontend): se conserva en localStorage, sin backend
+const currentUser = ref(null)
+const showLoginModal = ref(false)
+const loginError = ref('')
+const loginForm = reactive({ username: '', password: '' })
+
 // Chat (Ollama local)
 const models = ref([])
 const selectedModel = ref('')
@@ -44,6 +50,31 @@ let activeChatController = null
 
 // Referencia al input de archivo para poder limpiarlo al fallar la validación
 const imageInput = ref(null)
+
+// Roles derivados de la sesión (controlan la UI; no es seguridad real)
+const isAdmin = computed(() => currentUser.value?.role === 'administrador')
+const isClient = computed(() => currentUser.value?.role === 'cliente')
+
+function loadSession() {
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    // Solo se aceptan cuentas conocidas para evitar estados inválidos
+    const match = DEMO_ACCOUNTS.find((a) => a.username === parsed?.username && a.role === parsed?.role)
+    return match ? { username: match.username, role: match.role, label: match.label } : null
+  } catch {
+    return null
+  }
+}
+
+function persistSession(user) {
+  if (user) {
+    window.localStorage.setItem(SESSION_KEY, JSON.stringify({ username: user.username, role: user.role }))
+  } else {
+    window.localStorage.removeItem(SESSION_KEY)
+  }
+}
 
 // Formulario
 const form = reactive({
@@ -137,6 +168,43 @@ function scrollToCatalog() {
   document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+function openLoginModal() {
+  loginForm.username = ''
+  loginForm.password = ''
+  loginError.value = ''
+  showLoginModal.value = true
+}
+
+function closeLoginModal() {
+  showLoginModal.value = false
+  loginError.value = ''
+}
+
+// Valida contra cuentas de demostración (solo frontend)
+function handleLogin() {
+  const username = loginForm.username.trim().toLowerCase()
+  const password = loginForm.password
+  const account = DEMO_ACCOUNTS.find((a) => a.username === username && a.password === password)
+  if (!account) {
+    loginError.value = 'Usuario o contraseña incorrectos. Usa una cuenta de demostración.'
+    return
+  }
+  currentUser.value = { username: account.username, role: account.role, label: account.label }
+  persistSession(currentUser.value)
+  showLoginModal.value = false
+  showToast(`Sesión iniciada como ${account.label}.`)
+}
+
+function logout() {
+  currentUser.value = null
+  persistSession(null)
+  // Cierra modales de administración al salir de la sesión
+  showBookModal.value = false
+  showDeleteModal.value = false
+  pendingDelete.value = null
+  showToast('Sesión cerrada.')
+}
+
 // Lee la imagen seleccionada, valida tipo/tamaño y la guarda como Data URL local
 function handleImageChange(event) {
   const file = event.target.files?.[0]
@@ -202,12 +270,15 @@ function resetForm() {
 }
 
 function openCreateModal() {
+  // Acción reservada al administrador (la UI también la oculta)
+  if (!isAdmin.value) return
   editingId.value = null
   resetForm()
   showBookModal.value = true
 }
 
 function openEditModal(book) {
+  if (!isAdmin.value) return
   editingId.value = book.id
   form.title = book.title
   form.author = book.author
@@ -256,6 +327,8 @@ function validateForm() {
 }
 
 function saveBook() {
+  // Solo el administrador puede crear/editar (respaldo a la UI)
+  if (!isAdmin.value) return
   // Valida y conserva los valores anteriores al editar campos vacíos
   const error = validateForm()
   if (error) {
@@ -319,6 +392,8 @@ function saveBook() {
 }
 
 function askDelete(book) {
+  // Acción reservada al administrador
+  if (!isAdmin.value) return
   pendingDelete.value = book
   showDeleteModal.value = true
 }
@@ -329,6 +404,8 @@ function closeDeleteModal() {
 }
 
 function confirmDelete() {
+  // Solo el administrador puede eliminar (respaldo a la UI)
+  if (!isAdmin.value) return
   if (!pendingDelete.value) return
   books.value = books.value.filter((b) => b.id !== pendingDelete.value.id)
   showToast('Libro eliminado.')
@@ -515,6 +592,8 @@ watch(books, (value) => {
 onMounted(() => {
   window.addEventListener('scroll', handleScroll, { passive: true })
   handleScroll()
+  // Restaura sesión demo si existe (localStorage, mismo esquema del proyecto)
+  currentUser.value = loadSession()
   loadModels()
 })
 
@@ -571,7 +650,28 @@ const cover = (palette) => coverStyle(palette)
               <path d="M12 2.5v2.5M12 19v2.5M4.2 4.2l1.8 1.8M18 18l1.8 1.8M2.5 12H5M19 12h2.5M4.2 19.8 6 18M18 6l1.8-1.8" />
             </svg>
           </button>
-          <button class="btn-primary" type="button" @click="openCreateModal">
+
+          <!-- Acceso: simulación frontend (sin backend). Se muestra rol y opciones por perfil -->
+          <div v-if="currentUser" class="session-info" aria-label="Sesión iniciada">
+            <span class="session-user">
+              <span class="session-name">{{ currentUser.username }}</span>
+              <span class="session-role">{{ currentUser.label }}</span>
+            </span>
+            <!-- Navegación preparada para futuras secciones (sin implementar aún) -->
+            <button v-if="isAdmin" type="button" class="session-link-btn" disabled title="Disponible próximamente">
+              Historial de ventas
+            </button>
+            <button v-if="isClient" type="button" class="session-link-btn" disabled title="Disponible próximamente">
+              Mis compras
+            </button>
+            <button type="button" class="btn-secondary btn-sm session-btn" @click="logout">Cerrar sesión</button>
+          </div>
+          <button v-else type="button" class="btn-secondary btn-sm session-btn" @click="openLoginModal">
+            Iniciar sesión
+          </button>
+
+          <!-- CRUD visible solo para administrador -->
+          <button v-if="isAdmin" class="btn-primary" type="button" @click="openCreateModal">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>
@@ -739,7 +839,7 @@ const cover = (palette) => coverStyle(palette)
                     <span class="price-label">Precio</span>
                     <span class="price-value">{{ priceLabel(book.price) }}</span>
                   </p>
-                  <div class="book-actions">
+                  <div v-if="isAdmin" class="book-actions">
                     <button class="icon-btn btn-edit" type="button" @click="openEditModal(book)" :aria-label="`Editar ${book.title}`" title="Editar">
                       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                         <path d="M16.5 3.5 20.5 7.5 8 20H4v-4L16.5 3.5Z" />
@@ -846,7 +946,7 @@ const cover = (palette) => coverStyle(palette)
             <ul class="footer-links">
               <li><a href="#catalogo">Catálogo</a></li>
               <li><a href="#sobre">Sobre nosotros</a></li>
-              <li><a href="#" @click.prevent="openCreateModal">Agregar un libro</a></li>
+              <li v-if="isAdmin"><a href="#" @click.prevent="openCreateModal">Agregar un libro</a></li>
             </ul>
           </div>
           <div class="footer-col">
@@ -1002,6 +1102,46 @@ const cover = (palette) => coverStyle(palette)
           <button type="button" class="btn-secondary" @click="closeDeleteModal">Cancelar</button>
           <button type="button" class="btn-danger" @click="confirmDelete">Eliminar</button>
         </div>
+      </div>
+    </div>
+
+    <!-- Modal: inicio de sesión (demostración, solo frontend) -->
+    <div v-if="showLoginModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="login-modal-title" @click.self="closeLoginModal">
+      <div class="modal modal-sm">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow eyebrow-sm">
+              <span class="eyebrow-line" aria-hidden="true"></span>
+              Acceso
+            </p>
+            <h2 id="login-modal-title" class="modal-title">Iniciar sesión</h2>
+          </div>
+          <button class="icon-btn" type="button" @click="closeLoginModal" aria-label="Cerrar">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+
+        <form class="book-form" @submit.prevent="handleLogin" novalidate>
+          <p class="login-note">Acceso de demostración (solo interfaz). No es un inicio de sesión seguro.</p>
+          <p v-if="loginError" class="form-error" role="alert">{{ loginError }}</p>
+          <div class="form-grid form-grid-single">
+            <label class="field field-full">
+              <span class="field-label">Usuario</span>
+              <input v-model="loginForm.username" class="field-input" type="text" autocomplete="username" placeholder="admin o usuario" />
+            </label>
+            <label class="field field-full">
+              <span class="field-label">Contraseña</span>
+              <input v-model="loginForm.password" class="field-input" type="password" autocomplete="current-password" placeholder="Tu contraseña" />
+            </label>
+          </div>
+          <p class="login-demo-hint">Demo: <strong>admin/admin</strong> (administrador) · <strong>usuario/usuario</strong> (cliente)</p>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" @click="closeLoginModal">Cancelar</button>
+            <button type="submit" class="btn-primary">Entrar</button>
+          </div>
+        </form>
       </div>
     </div>
 

@@ -1,6 +1,13 @@
 // Datos base y utilidades de la tienda
 export const STORAGE_KEY = 'aurora-books'
+export const SESSION_KEY = 'aurora-session'
 export const PAGE_SIZE = 6
+
+// Cuentas de demostración (solo frontend; no es autenticación segura para producción)
+export const DEMO_ACCOUNTS = [
+  { username: 'admin', password: 'admin', role: 'administrador', label: 'Administrador' },
+  { username: 'usuario', password: 'usuario', role: 'cliente', label: 'Cliente' },
+]
 
 export const seedBooks = [
   {
